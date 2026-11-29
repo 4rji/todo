@@ -5,11 +5,11 @@ ZSH_CONFIG_DIR="${ZSH_CONFIG_DIR:-$HOME/.config/zsh}"
 
 files=(
     "aliases.zsh"
+    "secrets.zsh"
     "exports.zsh"
     "functions.zsh"
     "path.zsh"
     "local.zsh"
-    "secrets.zsh"
 )
 
 if ! command -v nano >/dev/null 2>&1; then
