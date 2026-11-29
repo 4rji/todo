@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# == 0 )); then
+    echo "Uso: ${0##*/} comando [argumentos...]" >&2
+    exit 2
+fi
+
+command_name=$1
+shift
+if [[ $command_name == */* ]]; then
+    executable=$command_name
+elif ! executable=$(type -P -- "$command_name"); then
+    printf 'No encontré %s en PATH. Si está en esta carpeta, usa ./%s\n' "$command_name" "$command_name" >&2
+    exit 127
+fi
+[[ $executable == /* ]] || executable=$PWD/$executable
+if [[ ! -f $executable || ! -x $executable ]]; then
+    printf 'Se necesita un archivo ejecutable: %s\n' "$executable" >&2
+    exit 126
+fi
+
+unit="script-$(systemd-id128 new).service"
+systemd-run --user --quiet --unit="$unit" --collect --service-type=exec \
+    --same-dir --setenv=PATH --expand-environment=no -- "$executable" "$@"
+
+printf 'Servicio: %s\n' "$unit" >&2
+printf 'Para detener la tarea: systemctl --user stop %s\n' "$unit" >&2
+printf 'Ctrl+C cierra la vista de logs.\n' >&2
+exec journalctl --user -u "$unit" --follow --no-tail --output=cat

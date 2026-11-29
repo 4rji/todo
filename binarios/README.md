@@ -330,6 +330,7 @@ maquinasova         Convierte maquinas ova para qemu
 genarc              genera archivos conjuntos de 100 MB
 ncdu                para ver los archivos grandes, liberar espacio disco tamano
 ctl {servicio}      Aplica un sudo systemctl a un servicio
+serviciouser        Runs a command as a transient systemd user service and follows its logs.
 logilogsclean       Limpia archivos de una carpeta de logitech en mac, para evitar datos en disco
 bucle               Ejecute un while true; do en bucle, pregunta tiempo y comando, loop
 tmuxtabs            Script usado para abrir ventanas en tmux antes

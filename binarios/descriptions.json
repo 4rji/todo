@@ -1,4 +1,15 @@
 {
+    "serviciouser": {
+        "name": "serviciouser",
+        "short_desc": "Runs a command as a transient systemd user service and follows its logs.",
+        "detailed_desc": [
+            "Pass an executable path or a command found in PATH, followed by any arguments.",
+            "The service uses the current working directory and PATH.",
+            "",
+            "Prints the generated unit name and the systemctl command to stop it.",
+            "Press Ctrl+C to leave the live journal view while the service continues running."
+        ]
+    },
     "arttins": {
         "name": "arttins",
         "short_desc": "Clones arttime into the current directory and launches it.",
