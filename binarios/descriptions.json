@@ -2379,6 +2379,17 @@
             "Run art-monitor for this machine or art-monitor --once local user@server for a snapshot of both hosts."
         ]
     },
+    "diskflow": {
+        "name": "diskflow",
+        "short_desc": "[en GitHub] [goinst #29] Benchmarks disk speed on SSDs, HDDs and network storage, measuring read/write throughput, IOPS and latency.",
+        "detailed_desc": [
+            "Lists mounted volumes with diskflow devices list.",
+            "Compares benchmark sessions and exports reports as JSON, CSV or HTML.",
+            "",
+            "Search terms: speed disk, disk speed, disk benchmark, SSD, HDD, velocidad de disco, lectura, escritura.",
+            "Source: https://github.com/4rji/DiskFlow"
+        ]
+    },
     "ezuri": {
         "name": "ezuri",
         "short_desc": "[en binarios-go] Fork of the Ezuri runtime crypter for Linux ELF files.",
