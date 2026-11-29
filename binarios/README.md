@@ -264,6 +264,7 @@ passcheck           Verifica contrasenas en api.pwnedpasswords.com
 stiginst            Utilidad de verificacion windows por la navy
 lsync               Para syncronizar carpetas, usando archivo lua, rsync. 
 goinst              Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin.
+goupdate            Installs the latest stable Go toolchain for the current user on Debian-based Linux.
 ipsdown             Baja una base de datos de abuseIP para ips maliciosas
 remotehealthinst    Instala el remotehealth como systectl servicio
 remotehealth        Script que expone los servicios con node zeek suric elastic filebeat

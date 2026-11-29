@@ -91,6 +91,19 @@
             "SERVICE_NAME selects the service checked, enabled and started after installation; the default is markdown-converter."
         ]
     },
+    "goupdate": {
+        "name": "goupdate",
+        "short_desc": "Installs the latest stable Go toolchain for the current user on Debian-based Linux.",
+        "detailed_desc": [
+            "Writes actualizar-go.sh in the current directory, makes it executable, and runs it.",
+            "Uses dpkg to identify the architecture and selects the matching Linux archive from go.dev.",
+            "",
+            "Reuses the release under ~/.local/opt/go-oficial if present. For a new download, it verifies the SHA-256 checksum before extraction.",
+            "Checks the compiler with go version, then points the actual symlink at the selected release.",
+            "",
+            "Adds the Go bin directory to PATH in ~/.bashrc or ~/.zshrc for Bash or Zsh and prints the export command for the current session."
+        ]
+    },
     "goinst": {
         "name": "goinst",
         "short_desc": "Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin.",
