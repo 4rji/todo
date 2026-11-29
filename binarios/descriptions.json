@@ -2015,6 +2015,14 @@
             "Includes single-broker and multi-broker layouts with live event feeds."
         ]
     },
+    "macsudo": {
+        "name": "macsudo",
+        "short_desc": "Enables Touch ID for sudo on macOS.",
+        "detailed_desc": [
+            "Copies the sudo_local template into place if the local PAM configuration is missing.",
+            "Uncomments the pam_tid.so authentication rule in /etc/pam.d/sudo_local."
+        ]
+    },
     "macsync": {
         "name": "macsync",
         "short_desc": "[en GitHub] Syncs files and folders between a Mac and SSH hosts using rsync.",

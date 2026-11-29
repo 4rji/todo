@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+
+sudo cp -n /etc/pam.d/sudo_local.template /etc/pam.d/sudo_local
+sudo sed -i '' 's/^#auth\(.*pam_tid\.so\)$/auth\1/' /etc/pam.d/sudo_local

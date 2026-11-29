@@ -856,6 +856,7 @@ mosquitto-dash-mqtt            [en GitHub] Shows MQTT broker and device telemetr
 mqtt-dashboards-python         [en GitHub] Displays MQTT broker and device metrics in Python terminal dashboards.
 
 ###------ Projects - macOS apps
+macsudo             Enables Touch ID for sudo on macOS.
 macsync             [en GitHub] Syncs files and folders between a Mac and SSH hosts using rsync.
 Mac-cache-cleaner   [en GitHub] Inspects macOS Library storage and helps remove selected cache files.
 finanzas-app        [en GitHub] Tracks personal accounts, assets, debts and installment plans.
