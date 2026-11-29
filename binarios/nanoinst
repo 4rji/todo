@@ -4,8 +4,12 @@ set -e
 
 FILE="$HOME/.nanorc"
 
-# Detect nano
-if ! command -v nano >/dev/null 2>&1; then
+# En macOS el nano del sistema puede ser Pico.
+if [[ "$(uname -s)" = Darwin ]]; then
+  if ! brew list --formula nano >/dev/null 2>&1; then
+    brew install nano
+  fi
+elif ! command -v nano >/dev/null 2>&1; then
   echo "nano not found. Installing..."
   if command -v apt >/dev/null 2>&1; then
     sudo apt update && sudo apt install -y nano
@@ -13,6 +17,8 @@ if ! command -v nano >/dev/null 2>&1; then
     sudo pacman -Sy --noconfirm nano
   elif command -v dnf >/dev/null 2>&1; then
     sudo dnf install -y nano
+  elif command -v yum >/dev/null 2>&1; then
+    sudo yum install -y nano
   elif command -v brew >/dev/null 2>&1; then
     brew install nano
   else
@@ -22,8 +28,12 @@ if ! command -v nano >/dev/null 2>&1; then
 fi
 
 # Get nano version
-VER=$(nano --version | head -n1 | awk '{print $4}')
+VERSION_OUTPUT=$(LC_ALL=C nano --version)
+VER=$(awk '/GNU nano/ { print $4; exit }' <<< "$VERSION_OUTPUT")
 MAJOR=$(echo "$VER" | cut -d. -f1)
+case "$MAJOR" in
+  ''|*[!0-9]*) echo "No pude identificar la versión de GNU nano." >&2; exit 1 ;;
+esac
 
 # Build config depending on version
 if [ "$MAJOR" -ge 5 ]; then

@@ -1,171 +1,272 @@
 #!/usr/bin/env bash
-set -euo pipefail
-
-ZSHRC="$HOME/.zshrc"
-OHMYZSH_DIR="$HOME/.oh-my-zsh"
-OHMYZSH_CUSTOM="${ZSH_CUSTOM:-$OHMYZSH_DIR/custom}"
-THEME_DIR="$OHMYZSH_CUSTOM/themes/powerlevel10k"
-AUTO_DIR="$OHMYZSH_CUSTOM/plugins/zsh-autosuggestions"
-SYNTAX_DIR="$OHMYZSH_CUSTOM/plugins/zsh-syntax-highlighting"
+set -uo pipefail
 
 show_help() {
   cat <<'EOF'
-Corre:
-  exec zsh
+Uso: zshinst [-s | --solo-p10k]
 
-Luego:
-  p10k configure
+Detecta Linux o macOS y configura Zsh, Oh My Zsh, Powerlevel10k y sus plugins.
+Después ejecuta neofinst, tmuxinst, nanoinst, bashfun y herralias, en ese orden.
+La instalación completa respalda ~/.zshrc antes de reemplazarlo.
 
-Ahora:
-  zshinst2
-  neofinst
-  nanoinst
-  tmuxinst
-  bashfun
-  herralias
-  kittyinst
-  chsh -s $(which zsh)
+  -s, --sin-zshinst  Conserva la configuración base y la shell de login.
+  --solo-p10k        Configura únicamente el prompt con host_nombre.
+  -h, --help         Muestra esta ayuda.
 EOF
 }
 
+msg() { printf '[+] %s\n' "$*"; }
+err() { printf '[!] %s\n' "$*" >&2; }
+
+if (( $# > 1 )); then show_help >&2; exit 2; fi
 case "${1:-}" in
-  -h|--help)
-    show_help
-    exit 0
-    ;;
+  '') mode=full ;;
+  -s|--sin-zshinst) mode=skip_base ;;
+  --solo-p10k) mode=prompt ;;
+  -h|--help) show_help; exit 0 ;;
+  *) err "Opción desconocida: $1"; show_help >&2; exit 2 ;;
 esac
 
-msg() { printf '\n[+] %s\n' "$1"; }
-warn() { printf '\n[!] %s\n' "$1"; }
-is_macos() { [[ "$(uname -s)" == "Darwin" ]]; }
+platform=$(uname -s) || exit 1
+case "$platform" in
+  Linux|Darwin) ;;
+  *) err "Sistema sin soporte: $platform"; exit 1 ;;
+esac
 
-need_cmd() {
-  command -v "$1" >/dev/null 2>&1 || {
-    echo "Falta comando: $1"
+# readlink sin -f funciona tanto con las utilidades BSD como con las GNU.
+resolve_links() {
+  local path=$1 target
+  while [[ -L "$path" ]]; do
+    target=$(readlink "$path") || return 1
+    case "$target" in
+      /*) path=$target ;;
+      *) path="$(dirname "$path")/$target" ;;
+    esac
+  done
+  printf '%s\n' "$path"
+}
+
+script=$(resolve_links "$0") || exit 1
+script_dir=$(CDPATH= cd -P -- "$(dirname "$script")" && pwd) || exit 1
+ZSHRC="$HOME/.zshrc"
+single_quote="'"
+escaped_quote="'\''"
+
+# Recuperar la última asignación guardada sin ejecutar el .zshrc.
+stored_host_nombre() {
+  local value
+  [[ -f "$ZSHRC" ]] || return 0
+  value=$(sed -n 's/^export host_nombre=//p' "$ZSHRC" | tail -n 1) || return 1
+  case "$value" in
+    \'*\')
+      value=${value:1:${#value}-2}
+      value=${value//"$escaped_quote"/$single_quote}
+      ;;
+    \"*\") value=${value:1:${#value}-2} ;;
+  esac
+  printf '%s' "$value"
+}
+
+host_nombre=${host_nombre:-$(stored_host_nombre)}
+while [[ -z "${host_nombre:-}" ]]; do
+  IFS= read -rp 'Ingresá el valor para host_nombre: ' host_nombre || {
+    err 'Falta host_nombre. Podés pasarlo en el entorno.'
     exit 1
   }
+done
+export host_nombre
+quoted_host=${host_nombre//"$single_quote"/$escaped_quote}
+host_line="export host_nombre='$quoted_host'"
+
+work_dir=$(mktemp -d "$HOME/.zshinst.XXXXXX") || exit 1
+trap 'rm -rf -- "$work_dir"' EXIT
+ok=()
+failed=()
+brew_bin=''
+
+# Cada paso corta en el primer error. El proceso principal sigue con el próximo.
+run_step() {
+  local label=$1
+  shift
+  msg "$label"
+  ( set -e; "$@" )
+  case $? in
+    0) ok+=("$label") ;;
+    *) failed+=("$label"); err "Falló $label." ;;
+  esac
 }
 
-find_zsh_bin() {
-  if is_macos && command -v brew >/dev/null 2>&1; then
-    local brew_zsh brew_prefix
-
-    brew_prefix="$(brew --prefix 2>/dev/null || true)"
-    if [[ -n "$brew_prefix" && -x "$brew_prefix/bin/zsh" ]]; then
-      printf '%s\n' "$brew_prefix/bin/zsh"
-      return
-    fi
-
-    brew_zsh="$(brew --prefix zsh 2>/dev/null || true)"
-    if [[ -n "$brew_zsh" && -x "$brew_zsh/bin/zsh" ]]; then
-      printf '%s\n' "$brew_zsh/bin/zsh"
-      return
-    fi
-  fi
-
-  command -v zsh
+find_brew() {
+  local candidate
+  if command -v brew; then return 0; fi
+  for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if [[ -x "$candidate" ]]; then printf '%s\n' "$candidate"; return 0; fi
+  done
+  return 1
 }
 
-ensure_shell_registered() {
-  local shell_path="$1"
+# shellenv debe cargarse en este proceso para que también lo hereden los auxiliares.
+activate_brew() {
+  local brew_env
+  if ! brew_bin=$(find_brew); then
+    msg 'Instalando Homebrew'
+    curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh \
+      -o "$work_dir/homebrew.sh" || return 1
+    /bin/bash "$work_dir/homebrew.sh" || return 1
+    brew_bin=$(find_brew) || return 1
+  fi
+  brew_env=$("$brew_bin" shellenv bash) || return 1
+  eval "$brew_env"
+}
 
-  [[ -r /etc/shells ]] || {
-    warn "No puedo leer /etc/shells. Si chsh falla, agregá manualmente: $shell_path"
-    return
-  }
-
-  if grep -Fxq "$shell_path" /etc/shells; then
-    return
+install_dependencies() {
+  local pkg
+  if [[ "$platform" == Darwin ]]; then
+    if [[ "$mode" == full ]]; then
+      for pkg in zsh git; do
+        if ! brew list --formula "$pkg" >/dev/null 2>&1; then brew install "$pkg"; fi
+      done
+    fi
+    if ! python3 --version >/dev/null 2>&1; then brew install python; fi
+    return 0
   fi
 
-  warn "$shell_path no está en /etc/shells. Lo agrego con sudo para que chsh funcione."
-  if command -v sudo >/dev/null 2>&1; then
-    printf '%s\n' "$shell_path" | sudo tee -a /etc/shells >/dev/null || \
-      warn "No pude agregar $shell_path a /etc/shells. Ejecutá: echo '$shell_path' | sudo tee -a /etc/shells"
+  local required=(git curl wget python3) missing=()
+  if [[ "$mode" == full ]]; then required+=(zsh); fi
+  for pkg in "${required[@]}"; do
+    command -v "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+  done
+  [[ -n "${missing[*]:-}" ]] || return 0
+  msg "Instalando dependencias: ${missing[*]}"
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y "${missing[@]}"
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y "${missing[@]}"
+  elif command -v yum >/dev/null 2>&1; then
+    sudo yum install -y "${missing[@]}"
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -S --needed --noconfirm "${missing[@]/python3/python}"
   else
-    warn "sudo no está disponible. Ejecutá como root: echo '$shell_path' >> /etc/shells"
+    err "Instalá estos paquetes con tu gestor: ${missing[*]}"
+    return 1
   fi
 }
 
-need_cmd git
-need_cmd zsh
-need_cmd curl
+clone_if_missing() {
+  if [[ ! -d "$2" ]]; then git clone "$1" "$2"; fi
+}
 
-msg "Instalando Oh My Zsh si no existe"
-if [[ ! -d "$OHMYZSH_DIR" ]]; then
-  RUNZSH=no CHSH=no KEEP_ZSHRC=yes \
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
-else
-  warn "Oh My Zsh ya existe"
-fi
+configure_zsh() {
+  local omz="$HOME/.oh-my-zsh" custom shell_path prefix backup destination
+  custom=${ZSH_CUSTOM:-$omz/custom}
+  shell_path=$(command -v zsh) || { err 'Falta zsh.'; return 1; }
+  if [[ "$platform" == Darwin && -n "$brew_bin" ]]; then
+    prefix=$("$brew_bin" --prefix)
+    if [[ -x "$prefix/bin/zsh" ]]; then
+      shell_path="$prefix/bin/zsh"
+    elif prefix=$("$brew_bin" --prefix zsh) && [[ -x "$prefix/bin/zsh" ]]; then
+      shell_path="$prefix/bin/zsh"
+    fi
+  fi
 
-mkdir -p "$OHMYZSH_CUSTOM/themes" "$OHMYZSH_CUSTOM/plugins"
+  if [[ ! -f "$omz/oh-my-zsh.sh" ]]; then
+    curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh \
+      -o "$work_dir/ohmyzsh.sh"
+    ZSH="$omz" RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh "$work_dir/ohmyzsh.sh"
+  fi
+  mkdir -p "$custom/themes" "$custom/plugins"
+  clone_if_missing https://github.com/romkatv/powerlevel10k.git "$custom/themes/powerlevel10k"
+  clone_if_missing https://github.com/zsh-users/zsh-autosuggestions "$custom/plugins/zsh-autosuggestions"
+  clone_if_missing https://github.com/zsh-users/zsh-syntax-highlighting.git "$custom/plugins/zsh-syntax-highlighting"
 
-msg "Instalando powerlevel10k"
-if [[ ! -d "$THEME_DIR" ]]; then
-  git clone https://github.com/romkatv/powerlevel10k.git "$THEME_DIR"
-else
-  warn "powerlevel10k ya existe"
-fi
-
-msg "Instalando zsh-autosuggestions"
-if [[ ! -d "$AUTO_DIR" ]]; then
-  git clone https://github.com/zsh-users/zsh-autosuggestions "$AUTO_DIR"
-else
-  warn "zsh-autosuggestions ya existe"
-fi
-
-msg "Instalando zsh-syntax-highlighting"
-if [[ ! -d "$SYNTAX_DIR" ]]; then
-  git clone https://github.com/zsh-users/zsh-syntax-highlighting.git "$SYNTAX_DIR"
-else
-  warn "zsh-syntax-highlighting ya existe"
-fi
-
-msg "Respaldando ~/.zshrc"
-[[ -f "$ZSHRC" ]] && cp "$ZSHRC" "${ZSHRC}.bak.$(date +%s)"
-
-msg "Escribiendo ~/.zshrc funcional"
-cat > "$ZSHRC" <<'EOF'
+  destination=$(resolve_links "$ZSHRC")
+  if [[ -f "$destination" ]]; then
+    backup=$(mktemp "$ZSHRC.bak.XXXXXX")
+    cp -p "$destination" "$backup"
+    msg "Copia de ~/.zshrc en $backup"
+    cp -p "$destination" "$work_dir/zshrc"
+  fi
+  {
+    if [[ -n "$brew_bin" ]]; then
+      printf '[[ -x %q ]] && eval "$(%q shellenv zsh)"\n' "$brew_bin" "$brew_bin"
+    fi
+    printf '%s\n' "$host_line"
+    if [[ "$custom" != "$omz/custom" ]]; then printf 'export ZSH_CUSTOM=%q\n' "$custom"; fi
+    cat <<'EOF'
 export ZSH="$HOME/.oh-my-zsh"
-
 ZSH_THEME="powerlevel10k/powerlevel10k"
-
 plugins=(git zsh-autosuggestions zsh-syntax-highlighting sudo)
-
-source $ZSH/oh-my-zsh.sh
-
-export PATH=$PATH:/opt/4rji/bin
-
+source "$ZSH/oh-my-zsh.sh"
+export PATH="$PATH:/opt/4rji/bin"
 [[ -f ~/.p10k.zsh ]] && source ~/.p10k.zsh
 EOF
+  } > "$work_dir/zshrc"
+  mv -f "$work_dir/zshrc" "$destination"
 
-msg "Cambiando shell por defecto a zsh"
-ZSH_BIN="$(find_zsh_bin)"
-echo "[+] Usando zsh: $ZSH_BIN"
+  if [[ "${SHELL:-}" != "$shell_path" ]]; then
+    if [[ "$platform" == Darwin ]] && ! grep -Fxq "$shell_path" /etc/shells; then
+      printf '%s\n' "$shell_path" | sudo tee -a /etc/shells >/dev/null
+    fi
+    chsh -s "$shell_path" || { err "Para cambiar la shell, ejecutá chsh -s $shell_path"; return 1; }
+  fi
+}
 
-if is_macos; then
-  ensure_shell_registered "$ZSH_BIN"
+configure_prompt() {
+  local preset="$HOME/.p10k.zsh"
+  curl -fsSL https://raw.githubusercontent.com/4rji/archivos-b/main/p10k.zsh -o "$work_dir/preset"
+  [[ -s "$work_dir/preset" ]] || { err 'La configuración de Powerlevel10k está vacía.'; return 1; }
+  cat > "$work_dir/p10k.zsh" <<'EOF'
+function prompt_hola() {
+  p10k segment -f 208 -t "$host_nombre"
+}
+EOF
+  cat "$work_dir/preset" >> "$work_dir/p10k.zsh"
+  if [[ -f "$preset" ]]; then cp -p "$preset" "$preset.bak"; fi
+  mv -f "$work_dir/p10k.zsh" "$preset"
+}
+
+run_helper() {
+  local name=$1
+  if [[ -x "$script_dir/$name" ]]; then
+    "$script_dir/$name"
+  elif command -v "$name" >/dev/null 2>&1; then
+    "$name"
+  else
+    err "No encontré $name en $script_dir ni en el PATH."
+    return 1
+  fi
+}
+
+if [[ "$mode" != prompt ]]; then
+  case "$platform" in
+    Linux) sudo -v || err 'Sin sudo, la instalación de paquetes puede fallar.' ;;
+    Darwin) activate_brew || { err 'Falló la preparación de Homebrew.'; failed+=(Homebrew); } ;;
+  esac
+  run_step Dependencias install_dependencies
+  if [[ "$mode" == full ]]; then run_step Zsh configure_zsh; fi
 fi
 
-if chsh -s "$ZSH_BIN"; then
-  echo "[+] Ejecutado: chsh -s $ZSH_BIN"
-else
-  warn "chsh falló. Ejecutá manualmente: chsh -s $ZSH_BIN"
+# Si se conservó el .zshrc, agregar el nombre una sola vez.
+if [[ -z "$(stored_host_nombre)" ]]; then
+  printf '\n%s\n' "$host_line" >> "$ZSHRC" || failed+=(host_nombre)
+fi
+run_step Powerlevel10k configure_prompt
+
+if [[ "$mode" != prompt ]]; then
+  cd -- "$HOME" || exit 1
+  # En Linux tmuxinst escribe un .nanorc: nanoinst debe ejecutarse después.
+  for helper in neofinst tmuxinst nanoinst bashfun herralias; do
+    run_step "$helper" run_helper "$helper"
+  done
 fi
 
-msg "Listo"
-echo "Corre:"
-echo "  exec zsh"
-echo
-echo "Luego:"
-echo "  p10k configure"
-echo
-echo "Ahora:"
-echo "  zshinst2"
-echo "  neofinst"
-echo "  nanoinst"
-echo "  tmuxinst"
-echo "  bashfun"
-echo "  herralias"
-echo "  kittyinst"
+msg "OK: ${ok[*]:-(ninguno)}"
+if [[ -n "${failed[*]:-}" ]]; then
+  err "Con errores: ${failed[*]}"
+  exit 1
+fi
+msg 'Para cargar la configuración, ejecutá exec zsh.'
+if [[ "$mode" != prompt ]]; then
+  msg 'En tmux, instalá los plugins con Ctrl+B y luego Shift+I.'
+fi

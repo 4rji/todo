@@ -211,11 +211,7 @@ githubinst          Instala github desktop en kali
 pythonscritps       instala requerimientos y baje scritps del curso de python
 obsidianinst        Instala obsidian en deb, baja paquete e instala notas 
 zeroinst            Script para zero raspberry
-zshinst             Configura zsh con todo, Oh My Zsh, powerlevel10k y plugins; compatible Linux/macOS
-zshinst1            antes zshinst, Instala la zsh h-my-zsh powerlevel10k
-zshinstmac          Version macOS (Apple Silicon): instala zsh y git con brew (instala Homebrew si falta), Oh My Zsh, powerlevel10k y plugins
-zshinst2            Instala la configuracion de barra terminal .p10k.zsh, 
-zshinst3            Instala todo en una sola pasada: zshinst (primero, pisa .zshrc) zshinst2 neofinst tmuxinst nanoinst bashfun herralias; -s saltea zshinst
+zshinst             Detecta Linux o macOS e instala Zsh, Oh My Zsh, Powerlevel10k y plugins. Ejecuta neofinst, tmuxinst, nanoinst, bashfun y herralias. Con -s conserva la base y con --solo-p10k configura solo el prompt.
 tmuxinst            Archivos para la configuracion de tmux, lo instala. con B
 neofetchinst        Instala y personaliza neofetch para ppg1
 kittyinst           Instala kitty en Linux/macOS y baja su configuracion

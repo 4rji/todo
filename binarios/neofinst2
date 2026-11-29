@@ -78,7 +78,9 @@ case $respuesta in
         ttyinicio
         sshexit
         wwinst
-        zshinst2
+        zsh_installer="$(dirname "$0")/zshinst"
+        [[ -x "$zsh_installer" ]] || zsh_installer=zshinst
+        "$zsh_installer" --solo-p10k
         sshbaner
         ;;
     "n" | "N")

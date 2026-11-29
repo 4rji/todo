@@ -1,93 +1,42 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-
-# Lista de paquetes a instalar
-paquetes=("tmux")
-
-# Función para verificar si un paquete está instalado (Debian/Ubuntu/Kali)
-paquete_instalado_apt() {
-    dpkg -l "$1" | grep -q '^ii'  
-}
-
-# Función para verificar si un paquete está instalado (CentOS/RHEL)
-paquete_instalado_yum() {
-    yum list installed "$1" &> /dev/null
-}
-
-# Función para verificar si un paquete está instalado (Fedora)
-paquete_instalado_dnf() {
-    dnf list installed "$1" &> /dev/null
-}
-
-# Función para verificar si un paquete está instalado (Arch Linux)
-paquete_instalado_pacman() {
-    pacman -Qi "$1" &> /dev/null
-}
-
-# Detectar el sistema operativo
-if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    OS=$ID
+platform=$(uname -s)
+if [[ "$platform" == Darwin ]]; then
+    if ! brew list --formula tmux >/dev/null 2>&1; then brew install tmux; fi
+elif ! command -v tmux >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+        sudo apt-get install -y tmux
+    elif command -v dnf >/dev/null 2>&1; then
+        sudo dnf install -y tmux
+    elif command -v yum >/dev/null 2>&1; then
+        sudo yum install -y tmux
+    elif command -v pacman >/dev/null 2>&1; then
+        sudo pacman -S --needed --noconfirm tmux
+    else
+        echo 'Instalá tmux con tu gestor de paquetes.' >&2
+        exit 1
+    fi
 fi
 
-# Instalar paquetes basados en el sistema operativo
-for paquete in "${paquetes[@]}"; do
-    case $OS in
-        "debian"|"ubuntu"|"kali")
-            if ! paquete_instalado_apt "$paquete"; then
-                echo "Instalando el paquete $paquete..."
-                sudo apt-get install -y "$paquete"
-            fi
-            ;;
-        "centos"|"rhel")
-            if ! paquete_instalado_yum "$paquete"; then
-                echo "Instalando el paquete $paquete..."
-                sudo yum install -y "$paquete"
-            fi
-            ;;
-        "fedora")
-            if ! paquete_instalado_dnf "$paquete"; then
-                echo "Instalando el paquete $paquete..."
-                sudo dnf install -y "$paquete"
-            fi
-            ;;
-        "arch")
-            if ! paquete_instalado_pacman "$paquete"; then
-                echo "Instalando el paquete $paquete..."
-                sudo pacman -S --noconfirm "$paquete"
-            fi
-            ;;
-        *)
-            ;;
-    esac
-done
+tpm="$HOME/.tmux/plugins/tpm"
+if [[ ! -x "$tpm/tpm" ]]; then
+    mkdir -p "$HOME/.tmux/plugins"
+    git clone https://github.com/tmux-plugins/tpm "$tpm"
+fi
 
-
-#new
-git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
-
-rm .tmux.conf.local
-rm .tmux.conf
-
-
-#old conf
-#wget https://raw.githubusercontent.com/4rji/4rji/main/tmux/.tmux.conf
-
-#new estofado
-wget https://raw.githubusercontent.com/4rji/dotfiles/refs/heads/main/tmux.conf -O ~/.tmux.conf
-wget https://raw.githubusercontent.com/4rji/dotfiles/refs/heads/main/nanorc -O ~/.nanorc
-#wget https://raw.githubusercontent.com/4rji/dotfiles/refs/heads/main/tmux.conf
-#mv .tmux.conf ~/.tmux.conf
-
-
-#new with dotfiles
-#wget https://raw.githubusercontent.com/4rji/dotfiles/main/tmux.conf
-#mv tmux.conf ~/.tmux.conf
-
-
-tmux source ~/.tmux.conf
-
-echo -e "\n\033[1;31m_________________________________________________________\033[0m\n"
-echo ""
-echo "Open tmux and install the plugins with Control B, then Shift I ( i of install )"
-echo -e "\n\033[1;31m_________________________________________________________\033[0m\n"
+work_dir=$(mktemp -d "$HOME/.tmuxinst.XXXXXX")
+trap 'rm -rf -- "$work_dir"' EXIT
+dotfiles=https://raw.githubusercontent.com/4rji/dotfiles/refs/heads/main
+if [[ "$platform" == Darwin ]]; then
+    curl -fsSL "$dotfiles/tmux.conf" -o "$work_dir/tmux.conf"
+else
+    wget -O "$work_dir/tmux.conf" "$dotfiles/tmux.conf"
+    wget -O "$work_dir/nanorc" "$dotfiles/nanorc"
+    mv "$work_dir/nanorc" "$HOME/.nanorc"
+fi
+mv "$work_dir/tmux.conf" "$HOME/.tmux.conf"
+if tmux list-sessions >/dev/null 2>&1; then
+    tmux source-file "$HOME/.tmux.conf"
+fi
+echo 'En tmux instalá los plugins con Ctrl+B y luego Shift+I.'
