@@ -2381,9 +2381,9 @@
     },
     "diskflow": {
         "name": "diskflow",
-        "short_desc": "[en GitHub] [goinst #29] Benchmarks disk speed on SSDs, HDDs and network storage, measuring read/write throughput, IOPS and latency.",
+        "short_desc": "[en GitHub] [goinst #29] Builds the Disk Flow Wails desktop app for benchmarking disk speed, IOPS and latency.",
         "detailed_desc": [
-            "Lists mounted volumes with diskflow devices list.",
+            "Runs rebuild.sh to choose the target architecture and optionally open the app.",
             "Compares benchmark sessions and exports reports as JSON, CSV or HTML.",
             "",
             "Search terms: speed disk, disk speed, disk benchmark, SSD, HDD, velocidad de disco, lectura, escritura.",

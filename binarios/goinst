@@ -40,7 +40,7 @@ add_tool virus_total 'Consulta la reputación de IP en VirusTotal con curl y VT_
 add_tool voice-tool 'Convierte texto a MP3 con voces de OpenAI y perfiles integrados.' 'Convert text to MP3 using OpenAI voices and embedded profiles.'
 add_tool zeektest 'Consulta eventos DNS de Zeek en Elasticsearch y muestra sus campos clave.' 'Query Zeek DNS events in Elasticsearch and display key fields.'
 add_tool art-monitor 'linux-art-monitor: muestra recursos de equipos Linux y macOS en local o por SSH.' 'linux-art-monitor: show resource usage on local or remote Linux and macOS hosts over SSH.'
-add_tool diskflow 'Mide velocidad de lectura y escritura de disco (disk speed), IOPS y latencia en SSD, HDD y almacenamiento de red.' 'Benchmark disk speed, read/write throughput, IOPS and latency on SSDs, HDDs and network storage.'
+add_tool diskflow 'App de escritorio Wails. Mide velocidad de lectura y escritura de disco (disk speed), IOPS y latencia en SSD, HDD y almacenamiento de red.' 'Wails desktop app. Benchmark disk speed, read/write throughput, IOPS and latency on SSDs, HDDs and network storage.'
 
 msg() {
     if [[ $language == es ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi
@@ -159,7 +159,6 @@ build_tool() {
         locip|mann) go install "github.com/4rji/$bin@latest"; return ;;
         vulnx) go install github.com/projectdiscovery/cvemap/cmd/vulnx@latest; return ;;
         backd|chismes) repo=$bin; directory=.; ref=HEAD ;;
-        diskflow) repo=DiskFlow; directory=.; ref=HEAD; target=./cmd/diskflow ;;
         art-monitor)
             repo=linux-art-monitor; directory=.; ref=HEAD
             if [[ -e $HOME/github/$repo/.git ]]; then
@@ -204,6 +203,16 @@ case $bin in
         fi ;;
 esac
 printf '\n%s %s\n' "$(msg 'Instalando' 'Installing')" "$bin"
+if [[ $bin == diskflow ]]; then
+    project="$HOME/github/DiskFlow"
+    if [[ ! -d $project ]]; then
+        mkdir -p "$HOME/github"
+        git clone --depth=1 https://github.com/4rji/DiskFlow.git "$project"
+    fi
+    cd "$project"
+    exec ./rebuild.sh
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT

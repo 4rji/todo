@@ -899,7 +899,7 @@ sshendless                 [en binarios-go] [goinst #23] Runs an SSH tarpit that
 virus_total                [en binarios-go] [goinst #25] Checks IP reputation in VirusTotal using curl and VT_API_KEY.
 voice-tool                 [en binarios-go] [goinst #26] Converts text to MP3 using OpenAI voices and embedded voice profiles.
 art-monitor                [en GitHub] [goinst #28] Shows resource usage on local and remote Linux and macOS hosts with linux-art-monitor.
-diskflow                    [en GitHub] [goinst #29] Benchmarks disk speed on SSDs, HDDs and network storage, measuring read/write throughput, IOPS and latency.
+diskflow                    [en GitHub] [goinst #29] Builds the Disk Flow Wails desktop app for benchmarking disk speed, IOPS and latency.
 
 ###-Descontinuados
 gobuilder           Crea la estructura en main.go de un script, para go
