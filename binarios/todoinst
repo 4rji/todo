@@ -1,27 +1,98 @@
 #!/usr/bin/env bash
 
-# Crear directorio destino
-sudo mkdir -p /opt/4rji/img-bin
+set -e
+
+case "${1:-}" in
+    ""|update|--update) ;;
+    *) echo "Uso: todoinst [--update]" >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then
+    echo "Uso: todoinst [--update]" >&2
+    exit 2
+fi
 
 # Instalar chafa
-sudo apt install chafa -y
+case "$(uname -s)" in
+    Darwin)
+        if ! command -v chafa >/dev/null 2>&1 && ! command -v brew >/dev/null 2>&1; then
+            echo "Se necesita Homebrew. Instálalo y comprueba que brew esté en el PATH." >&2
+            exit 1
+        fi
+        command -v chafa >/dev/null 2>&1 || brew install chafa
+        ;;
+    Linux)
+        command -v chafa >/dev/null 2>&1 || sudo apt install chafa -y
+        ;;
+    *)
+        echo "Sistema operativo no compatible." >&2
+        exit 1
+        ;;
+esac
 
-# Función para crear un directorio temporal
-function mktem1() {
-    if [ -n "$1" ]; then
-        new_dir=$(mktemp -d /tmp/tmp."$1".XXXXXX)
-    else
-        new_dir=$(mktemp -d /tmp/tmp.XXXXXX)
-    fi
-    echo "Directorio creado en: $new_dir"
-    cd "$new_dir" || exit
-    echo "Cambiado al directorio: $PWD"
-}
+# Comparar con el índice remoto antes de descargar imágenes.
+python3 - <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import quote
+from urllib.request import urlopen
 
-# Crear directorio temporal y clonar repositorio de imágenes
-mktem1 "img"
-git clone https://github.com/4rji/imagenes-todo.git
+repo = "4rji/imagenes-todo"
+destino = Path("/opt/4rji/img-bin")
 
-# Copiar imágenes del nuevo repositorio al directorio destino
-cd imagenes-todo || exit
-sudo cp -r * /opt/4rji/img-bin
+
+def descargar(url):
+    with urlopen(url, timeout=30) as respuesta:
+        return respuesta.read()
+
+
+def blob_sha(datos):
+    cabecera = f"blob {len(datos)}\0".encode()
+    return hashlib.sha1(cabecera + datos).hexdigest()
+
+
+def actualizar():
+    indice = json.loads(descargar(f"https://api.github.com/repos/{repo}/git/trees/main"))
+    if indice.get("truncated"):
+        raise ValueError("GitHub devolvió un índice incompleto")
+
+    actualizadas = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        archivo = Path(tmp) / "imagen"
+        for entrada in indice["tree"]:
+            nombre = entrada["path"]
+            if (entrada["type"] != "blob" or Path(nombre).name != nombre
+                    or Path(nombre).suffix.lower() not in {".webp", ".png", ".jpg", ".jpeg", ".gif"}):
+                continue
+            final = destino / nombre
+            sha = entrada["sha"]
+            if final.is_file() and blob_sha(final.read_bytes()) == sha:
+                continue
+            datos = descargar(f"https://raw.githubusercontent.com/{repo}/main/{quote(nombre)}")
+            if blob_sha(datos) != sha:
+                raise ValueError(f"{nombre} no coincide con el índice remoto. Vuelve a ejecutar todoinst.")
+            archivo.write_bytes(datos)
+            if not destino.is_dir():
+                subprocess.run(["sudo", "mkdir", "-p", destino], check=True)
+            temporal = subprocess.check_output(
+                ["sudo", "mktemp", str(destino / ".todoinst.XXXXXX")], text=True
+            ).strip()
+            try:
+                subprocess.run(["sudo", "install", "-m", "644", archivo, temporal], check=True)
+                subprocess.run(["sudo", "mv", "-f", temporal, final], check=True)
+            finally:
+                if Path(temporal).exists():
+                    subprocess.run(["sudo", "rm", "-f", temporal], check=True)
+            print(f"Actualizada: {nombre}")
+            actualizadas += 1
+    print(f"Imágenes actualizadas: {actualizadas}" if actualizadas else "Las imágenes están al día.")
+
+
+try:
+    actualizar()
+except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    sys.exit(f"todoinst: {error}")
+PY

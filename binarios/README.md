@@ -191,7 +191,7 @@ resolvedinst        Instala y configura resolved, con quad9 dns
 dnsmasqinst         Installs and configures dnsmasq as a test DNS resolver on the detected interface.
 suricatainst        Instala suricata, largo proceso
 hyperinst           Instala hyperland con waybar y wofi en arch
-todoinst            instala todo, descarga imagenes tambien.
+todoinst            instala chafa si falta y descarga solo las imágenes nuevas o modificadas de todo (todoinst --update).
 lazyvpn             Script que instala openvpn server en debian, facil y rapido, lazy openvpn vpn
 joplininst          Trabaja con joplininst2 para instalarlo, se usan los dos. 
 joplininst2         Descarga la base de datos, detecta si ya esta instalado 
