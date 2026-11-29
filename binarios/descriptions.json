@@ -1,4 +1,12 @@
 {
+    "arttins": {
+        "name": "arttins",
+        "short_desc": "Clones arttime into the current directory and launches it.",
+        "detailed_desc": [
+            "Creates a shallow clone of poetaman/arttime in ./arttime.",
+            "Runs ./arttime/bin/arttime when the clone succeeds."
+        ]
+    },
     "latexinst": {
         "name": "latexinst",
         "short_desc": "Installs LaTeX on macOS or Linux after you press Enter.",

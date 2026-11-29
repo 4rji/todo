@@ -143,6 +143,7 @@ lolcatinst          Instala gem, ruby y lolcat
 
 
 ###------instaladores
+arttins             Clones arttime into the current directory and launches it.
 latexinst           Installs LaTeX on macOS or Linux after you press Enter.
 alfainst            Installs or updates the rtl8812au DKMS driver for Alfa Wi-Fi adapters.
 networktools        herramientas de network como ping, fping, instala y muestra
