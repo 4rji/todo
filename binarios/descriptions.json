@@ -2371,7 +2371,7 @@
     },
     "art-monitor": {
         "name": "art-monitor",
-        "short_desc": "[en GitHub] [goinst #28] Shows resource usage on local and remote Linux and macOS hosts with linux-art-monitor.",
+        "short_desc": "[en GitHub] [goinst #28] Monitors local and remote Linux and macOS hosts from a Go CLI. A macOS app is also available.",
         "detailed_desc": [
             "Displays CPU, memory, disks, network activity and top processes in a terminal panel for each host.",
             "Reads local metrics directly and connects to remote hosts over SSH.",
