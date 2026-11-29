@@ -64,7 +64,8 @@ menu_rows() {
 choose_with_fzf() {
     local query='' result key row status
     while :; do
-        if result=$(menu_rows | fzf --ansi --no-hscroll --no-multi --layout=reverse --query="$query" \
+        # Give word boundaries equal weight, then favor matches earlier in the row (the name).
+        if result=$(menu_rows | fzf --ansi --scheme=history --tiebreak=begin --no-hscroll --no-multi --layout=reverse --query="$query" \
             --prompt="$(msg 'Buscar' 'Search') > " --print-query --expect=ctrl-l \
             --header="$(msg 'Enter: instalar | Ctrl+L: inglés | Esc: salir' 'Enter: install | Ctrl+L: Spanish | Esc: quit')"); then
             query=${result%%$'\n'*}
