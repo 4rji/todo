@@ -12,37 +12,70 @@ files=(
     "local.zsh"
 )
 
-if ! command -v nano >/dev/null 2>&1; then
-    echo "Error: nano no está instalado." >&2
-    exit 1
+open_file() {
+    if ! command -v nano >/dev/null 2>&1; then
+        echo "Error: nano no está instalado." >&2
+        return 1
+    fi
+
+    mkdir -p -- "$ZSH_CONFIG_DIR" || return 1
+    nano -- "$ZSH_CONFIG_DIR/$1"
+}
+
+if (( $# )); then
+    if (( $# == 1 )); then
+        case $1 in
+            s) target=secrets ;;
+            a) target=aliases ;;
+            *) target=$1 ;;
+        esac
+        for index in "${!files[@]}"; do
+            file=${files[index]}
+            case $target in
+                "$((index + 1))"|"$file"|"${file%.zsh}")
+                    open_file "$file"
+                    exit $?
+                    ;;
+            esac
+        done
+    fi
+    echo "Uso: bass [s | a | número | nombre de archivo]" >&2
+    exit 2
 fi
 
-mkdir -p "$ZSH_CONFIG_DIR"
-
+message=""
 while true; do
-    clear
-    echo "Archivos de configuración Zsh"
-    echo ""
-
+    if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then
+        clear
+    fi
+    printf 'Configuración Zsh en %s\n\n' "$ZSH_CONFIG_DIR"
     for index in "${!files[@]}"; do
-        printf '  %d) %s\n' "$((index + 1))" "${files[index]}"
+        file=${files[index]}
+        label=$file
+        if [[ ! -e "$ZSH_CONFIG_DIR/$file" ]]; then
+            label+=" (nuevo)"
+        fi
+        printf '  %d) %s\n' "$((index + 1))" "$label"
     done
 
-    echo ""
-    echo "  q) Salir"
-    echo ""
+    printf '\n  q) Salir\n\n'
+    if [[ -n $message ]]; then
+        printf '%s\n' "$message" >&2
+    fi
     printf 'Selecciona un archivo: '
+    IFS= read -rsn1 selection || { printf '\n'; exit 0; }
+    printf '\n'
 
-    IFS= read -rsn1 selection
-    echo ""
-
-    case "$selection" in
-        [1-6])
-            file_index=$((selection - 1))
-            nano "$ZSH_CONFIG_DIR/${files[file_index]}"
-            ;;
-        q|Q)
-            exit 0
+    message=""
+    case $selection in
+        q|Q) exit 0 ;;
+        [1-9])
+            if (( selection <= ${#files[@]} )); then
+                file=${files[selection - 1]}
+                open_file "$file" || message="No se pudo editar $file."
+                continue
+            fi
             ;;
     esac
+    message="Elige un número del 1 al ${#files[@]} o pulsa q para salir."
 done
