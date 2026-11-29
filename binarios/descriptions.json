@@ -93,9 +93,9 @@
     },
     "goinst": {
         "name": "goinst",
-        "short_desc": "Installs a selected Go tool in /opt/4rji/bin. The menu offers 27 tools and Shift+E switches to English.",
+        "short_desc": "Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin.",
         "detailed_desc": [
-            "Select a tool by number and press Enter. Press Shift+E to toggle all menu descriptions between Spanish and English.",
+            "Type to filter tools, press Enter to install, or Esc to quit. Ctrl+L switches between Spanish (default) and English. Without fzf or with piped input, the numbered menu uses Shift+E to switch languages.",
             "",
             "Builds tools in a temporary GOBIN directory and installs generated executables in /opt/4rji/bin with permissions 755.",
             "Creates the destination directory when needed and uses sudo for installation unless already running as root.",
