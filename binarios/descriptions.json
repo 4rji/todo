@@ -101,7 +101,7 @@
             "Creates the destination directory when needed and uses sudo for installation unless already running as root.",
             "Removes the temporary binaries on exit.",
             "",
-            "Fetches the selected source from GitHub. For monitor, it prefers the local checkout at ~/github/linux-art-monitor. The Nmap frontend is installed as nmapx. The VirusTotal entry pins the last revision containing the requested main3.go curl client.",
+            "Fetches the selected source from GitHub. For art-monitor, it prefers the local checkout at ~/github/linux-art-monitor. The Nmap frontend is installed as nmapx. The VirusTotal entry pins the last revision containing the requested main3.go curl client.",
             "Installing systemd-persist-audit also builds and installs fzf when it is missing from PATH.",
             "Requires Go and network access. Add /opt/4rji/bin to PATH to run the installed tools by name."
         ]
@@ -2356,14 +2356,14 @@
             "Shows timestamps, source and destination IPs, DNS queries, query types and response codes."
         ]
     },
-    "monitor": {
-        "name": "monitor",
+    "art-monitor": {
+        "name": "art-monitor",
         "short_desc": "[en GitHub] [goinst #28] Shows resource usage on local and remote Linux and macOS hosts with linux-art-monitor.",
         "detailed_desc": [
             "Displays CPU, memory, disks, network activity and top processes in a terminal panel for each host.",
             "Reads local metrics directly and connects to remote hosts over SSH.",
             "",
-            "Run monitor for this machine or monitor --once local user@server for a snapshot of both hosts."
+            "Run art-monitor for this machine or art-monitor --once local user@server for a snapshot of both hosts."
         ]
     },
     "ezuri": {
