@@ -315,8 +315,7 @@ pas                 Copia el contenido del portapapeles en la variable $htcon
 calibresend         Envia por ssh archivos a calibre
 certgenerator       Crea certificados de cloudflare, para cert y cer key
 https-bloq-boots    Reads IPs from ips.txt and blocks HTTPS traffic with iptables TARPIT and DROP rules.
-adio                borra un archivo con scrub                                                         
-adios               borra toda una carpeta con scrub                                                   
+adios               borrado seguro de archivos y/o carpetas (scrub+shred, instala lo que falte; Linux y macOS)
 todob               actualiza binarios, funciones, alias y 2-4rji.sh; -x instala herrabin segun el OS
 herrabinX           wrapper de todob -x; detecta apt, dnf, yum, pacman o brew
 herrabinp           wrapper compatible de herrabin para todob -x
