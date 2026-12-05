@@ -2364,6 +2364,18 @@
             "Shows timestamps, source and destination IPs, DNS queries, query types and response codes."
         ]
     },
+    "zeekinst": {
+        "name": "zeekinst",
+        "short_desc": "Installs Zeek in standalone mode with autostart on Debian 12/13 (systemd) or macOS (Homebrew + launchd).",
+        "detailed_desc": [
+            "Debian: adds the openSUSE security:zeek repo, installs to /opt/zeek and creates a systemd zeek.service.",
+            "macOS: run without sudo; installs with brew, runs zeekctl deploy and adds a LaunchDaemon that runs zeekctl cron at boot and every 5 minutes.",
+            "",
+            "Detects active interfaces and asks which one to monitor when there are several.",
+            "Writes node.cfg, disables zeekctl mail and enables SSH logging and brute-force detection in local.zeek.",
+            "Safe to re-run: the local.zeek block is added only once."
+        ]
+    },
     "art-monitor": {
         "name": "art-monitor",
         "short_desc": "[en GitHub] [goinst #28] Monitors local and remote Linux and macOS hosts from a Go CLI. A macOS app is also available.",

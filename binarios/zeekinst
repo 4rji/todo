@@ -1,75 +1,88 @@
 #!/usr/bin/env bash
-# Instala Zeek en Debian 12/13 + servicio systemd
+# Instala Zeek + servicio de arranque
+#   Debian 12/13 -> repo openSUSE, /opt/zeek, systemd
+#   macOS        -> Homebrew, $(brew --prefix), launchd
+#                   corré SIN sudo (brew no corre como root); pide sudo cuando hace falta
+# Compatible con bash 3.2 (el de macOS): sin mapfile, colores con \033
 set -euo pipefail
 
-#--- instalar dependencias
-sudo apt install -y gpg curl
+OS="$(uname -s)"
+LAUNCHD_LABEL="org.zeek.zeekctl"
 
-#--- detectar versión
-. /etc/os-release
-case "${VERSION_CODENAME:-}" in
-  trixie) DIST="Debian_13" ;;
-  bookworm) DIST="Debian_12" ;;
-  *) echo "Only Debian 12/13 supported (detected: ${VERSION_CODENAME:-unknown})"; exit 1 ;;
-esac
+#--- interfaces candidatas (una por línea)
+list_ifaces_linux() {
+  ip -o link show up | awk -F': ' '{print $2}' | grep -v '^lo$' || true
+}
 
-#--- repo Zeek
-echo "deb http://download.opensuse.org/repositories/security:/zeek/${DIST}/ /" \
-  | sudo tee /etc/apt/sources.list.d/security:zeek.list
-curl -fsSL "https://download.opensuse.org/repositories/security:zeek/${DIST}/Release.key" \
-  | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/security_zeek.gpg > /dev/null
-
-sudo apt update
-sudo apt install -y --no-install-recommends zeek
-
-#--- PATH global
-echo 'export PATH="$PATH:/opt/zeek/bin"' | sudo tee /etc/profile.d/zeek.sh
-sudo chmod 644 /etc/profile.d/zeek.sh
-
-#--- select interface
-mapfile -t IFACES < <(ip -o link show up | awk -F': ' '{print $2}' | grep -v '^lo$')
-
-if [ ${#IFACES[@]} -eq 0 ]; then
-  echo "No active interfaces found. Edit /opt/zeek/etc/node.cfg manually."; exit 1
-elif [ ${#IFACES[@]} -eq 1 ]; then
-  IFACE="${IFACES[0]}"
-  echo "Using interface: ${IFACE}"
-else
-  echo ""
-  echo "Multiple interfaces detected:"
-  for i in "${!IFACES[@]}"; do
-    printf "  %d) %s\n" "$((i+1))" "${IFACES[$i]}"
+list_ifaces_mac() {
+  local i
+  for i in $(ifconfig -lu); do
+    case "$i" in lo*|gif*|stf*|utun*|awdl*|llw*|anpi*|ap*) continue ;; esac
+    if [[ "$(ifconfig "$i")" == *"status: active"* ]]; then
+      echo "$i"
+    fi
   done
-  echo ""
-  read -rp "Select interface [1-${#IFACES[@]}]: " choice
-  if [[ "$choice" -ge 1 && "$choice" -le ${#IFACES[@]} ]] 2>/dev/null; then
-    IFACE="${IFACES[$((choice-1))]}"
-  else
-    echo "Invalid selection."; exit 1
+}
+
+#--- instalación Debian
+install_linux() {
+  #--- instalar dependencias
+  sudo apt install -y gpg curl
+
+  #--- detectar versión
+  . /etc/os-release
+  case "${VERSION_CODENAME:-}" in
+    trixie) DIST="Debian_13" ;;
+    bookworm) DIST="Debian_12" ;;
+    *) echo "Only Debian 12/13 supported (detected: ${VERSION_CODENAME:-unknown})"; exit 1 ;;
+  esac
+
+  #--- repo Zeek
+  echo "deb http://download.opensuse.org/repositories/security:/zeek/${DIST}/ /" \
+    | sudo tee /etc/apt/sources.list.d/security:zeek.list
+  curl -fsSL "https://download.opensuse.org/repositories/security:zeek/${DIST}/Release.key" \
+    | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/security_zeek.gpg > /dev/null
+
+  sudo apt update
+  sudo apt install -y --no-install-recommends zeek
+
+  #--- PATH global
+  echo 'export PATH="$PATH:/opt/zeek/bin"' | sudo tee /etc/profile.d/zeek.sh
+  sudo chmod 644 /etc/profile.d/zeek.sh
+
+  ZEEK_BIN="/opt/zeek/bin"
+  ZEEK_ETC="/opt/zeek/etc"
+  ZEEK_SITE="/opt/zeek/share/zeek/site"
+  ZEEK_SPOOL="/opt/zeek/spool/zeek"
+  ZEEK_LOGS="/opt/zeek/logs"
+}
+
+#--- instalación macOS
+install_mac() {
+  if [ "$EUID" -eq 0 ]; then
+    echo -e "\033[91mOn macOS run it WITHOUT sudo (Homebrew refuses root). It asks for sudo when needed:\033[0m"
+    echo "  $(readlink -f "$0")"
+    exit 1
   fi
-fi
+  if ! command -v brew > /dev/null 2>&1; then
+    echo "Homebrew not found. Install it first: https://brew.sh"; exit 1
+  fi
 
-#--- node.cfg standalone
-cat <<EOF | sudo tee /opt/zeek/etc/node.cfg
-[zeek]
-type=standalone
-host=localhost
-interface=${IFACE}
-EOF
+  brew install zeek
 
-#--- habilitar SSH logging y detección de fuerza bruta
-sudo tee -a /opt/zeek/share/zeek/site/local.zeek > /dev/null <<'ZEEKEOF'
+  # brew compila zeek con etc=$(brew --prefix)/etc y var=$(brew --prefix)/var
+  local prefix
+  prefix="$(brew --prefix)"
+  ZEEK_BIN="${prefix}/bin"
+  ZEEK_ETC="${prefix}/etc"
+  ZEEK_SITE="${prefix}/share/zeek/site"   # vive en el Cellar: brew upgrade lo pisa
+  ZEEK_SPOOL="${prefix}/var/spool/zeek"
+  ZEEK_LOGS="${prefix}/var/logs"
+}
 
-sudo sed -i 's/^MailTo.*/MailTo =/' /opt/zeek/etc/zeekctl.cfg
-
-
-# SSH protocol logging and brute-force detection
-@load base/protocols/ssh
-@load policy/protocols/ssh/detect-bruteforcing
-ZEEKEOF
-
-#--- servicio systemd
-cat <<'EOF' | sudo tee /etc/systemd/system/zeek.service
+#--- servicio systemd (Debian)
+service_linux() {
+  cat <<'EOF' | sudo tee /etc/systemd/system/zeek.service
 [Unit]
 Description=Zeek Network Security Monitor
 After=network-online.target
@@ -87,29 +100,140 @@ Restart=on-failure
 WantedBy=multi-user.target
 EOF
 
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now zeek
+}
 
+#--- servicio launchd (macOS)
+#    deploy ahora; después launchd corre "zeekctl cron" al bootear y cada 5 min:
+#    levanta zeek si se cayó (o tras reboot), respeta un "zeekctl stop" manual, expira logs.
+#    AbandonProcessGroup: sin esto launchd mata a zeek cuando zeekctl termina.
+service_mac() {
+  local plist="/Library/LaunchDaemons/${LAUNCHD_LABEL}.plist"
 
-sudo systemctl daemon-reload
-sudo systemctl enable --now zeek
+  sudo "${ZEEK_BIN}/zeekctl" deploy
 
-echo -e "\n\e[92m✅ Zeek installed and running on interface:\e[0m  \e[96m${IFACE}\e[0m\n"
+  cat <<EOF | sudo tee "$plist" > /dev/null
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${ZEEK_BIN}/zeekctl</string>
+    <string>cron</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${ZEEK_BIN}:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/var/log/zeekctl-cron.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/zeekctl-cron.log</string>
+</dict>
+</plist>
+EOF
+  sudo chown root:wheel "$plist"
+  sudo chmod 644 "$plist"
 
-echo -e "\e[93m── Config files ────────────────────────────────────────\e[0m"
-echo -e "  Node/interface:   \e[96m/opt/zeek/etc/node.cfg\e[0m"
-echo -e "  Networks:         \e[96m/opt/zeek/etc/networks.cfg\e[0m"
-echo -e "  Scripts/plugins:  \e[96m/opt/zeek/share/zeek/site/local.zeek\e[0m"
-echo -e "  zeekctl settings: \e[96m/opt/zeek/etc/zeekctl.cfg\e[0m"
+  if sudo launchctl bootout "system/${LAUNCHD_LABEL}" 2> /dev/null; then
+    sleep 1
+  fi
+  sudo launchctl bootstrap system "$plist"
+}
 
-echo -e "\n\e[93m── Logs ────────────────────────────────────────────────\e[0m"
-echo -e "  Live:             \e[96m/opt/zeek/spool/zeek/\e[0m"
-echo -e "  Rotated:          \e[96m/opt/zeek/logs/<timestamp>/\e[0m"
+#=== main
+case "$OS" in
+  Linux)  install_linux ;;
+  Darwin) install_mac ;;
+  *) echo "Unsupported OS: ${OS} (Debian 12/13 or macOS only)"; exit 1 ;;
+esac
 
-echo -e "\n\e[93m── Useful commands ─────────────────────────────────────\e[0m"
-echo -e "  sudo /opt/zeek/bin/zeekctl status"
-echo -e "  sudo /opt/zeek/bin/zeekctl deploy    # apply config changes"
-echo -e "  sudo systemctl restart zeek"
+#--- select interface
+IFACES=()
+while IFS= read -r line; do
+  if [ -n "$line" ]; then IFACES+=("$line"); fi
+done < <(if [ "$OS" = Darwin ]; then list_ifaces_mac; else list_ifaces_linux; fi)
 
-echo -e "\n\e[93mTo use zeek in this terminal:\e[0m  \e[96msource /etc/profile.d/zeek.sh\e[0m\n"
+if [ ${#IFACES[@]} -eq 0 ]; then
+  echo "No active interfaces found. Edit ${ZEEK_ETC}/node.cfg manually."; exit 1
+elif [ ${#IFACES[@]} -eq 1 ]; then
+  IFACE="${IFACES[0]}"
+  echo "Using interface: ${IFACE}"
+else
+  echo ""
+  echo "Multiple interfaces detected:"
+  for i in "${!IFACES[@]}"; do
+    printf "  %d) %s\n" "$((i+1))" "${IFACES[$i]}"
+  done
+  echo ""
+  read -rp "Select interface [1-${#IFACES[@]}]: " choice
+  if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le ${#IFACES[@]} ]; then
+    IFACE="${IFACES[$((choice-1))]}"
+  else
+    echo "Invalid selection."; exit 1
+  fi
+fi
 
-/opt/zeek/bin/zeek -v
+#--- node.cfg standalone
+cat <<EOF | sudo tee "${ZEEK_ETC}/node.cfg"
+[zeek]
+type=standalone
+host=localhost
+interface=${IFACE}
+EOF
 
+#--- sin mails de zeekctl (-i.bak funciona en sed GNU y BSD)
+sudo sed -i.bak 's/^MailTo.*/MailTo =/' "${ZEEK_ETC}/zeekctl.cfg"
+sudo rm -f "${ZEEK_ETC}/zeekctl.cfg.bak"
+
+#--- habilitar SSH logging y detección de fuerza bruta (una sola vez)
+LOCAL_ZEEK="${ZEEK_SITE}/local.zeek"
+if ! grep -q '^# SSH protocol logging and brute-force detection' "$LOCAL_ZEEK"; then
+  sudo tee -a "$LOCAL_ZEEK" > /dev/null <<'ZEEKEOF'
+
+# SSH protocol logging and brute-force detection
+@load base/protocols/ssh
+@load policy/protocols/ssh/detect-bruteforcing
+ZEEKEOF
+fi
+
+#--- servicio
+if [ "$OS" = Darwin ]; then service_mac; else service_linux; fi
+
+echo -e "\n\033[92m✅ Zeek installed and running on interface:\033[0m  \033[96m${IFACE}\033[0m\n"
+
+echo -e "\033[93m── Config files ────────────────────────────────────────\033[0m"
+echo -e "  Node/interface:   \033[96m${ZEEK_ETC}/node.cfg\033[0m"
+echo -e "  Networks:         \033[96m${ZEEK_ETC}/networks.cfg\033[0m"
+echo -e "  Scripts/plugins:  \033[96m${LOCAL_ZEEK}\033[0m"
+echo -e "  zeekctl settings: \033[96m${ZEEK_ETC}/zeekctl.cfg\033[0m"
+
+echo -e "\n\033[93m── Logs ────────────────────────────────────────────────\033[0m"
+echo -e "  Live:             \033[96m${ZEEK_SPOOL}/\033[0m"
+echo -e "  Rotated:          \033[96m${ZEEK_LOGS}/<timestamp>/\033[0m"
+
+echo -e "\n\033[93m── Useful commands ─────────────────────────────────────\033[0m"
+echo -e "  sudo ${ZEEK_BIN}/zeekctl status"
+echo -e "  sudo ${ZEEK_BIN}/zeekctl deploy    # apply config changes"
+if [ "$OS" = Darwin ]; then
+  echo -e "  sudo ${ZEEK_BIN}/zeekctl restart"
+  echo -e "  sudo launchctl bootout system/${LAUNCHD_LABEL}   # disable autostart"
+  echo -e "  Autostart log:    \033[96m/var/log/zeekctl-cron.log\033[0m"
+  echo -e "\n\033[93mNote:\033[0m brew upgrade zeek overwrites local.zeek; re-run zeekinst afterwards.\n"
+else
+  echo -e "  sudo systemctl restart zeek"
+  echo -e "\n\033[93mTo use zeek in this terminal:\033[0m  \033[96msource /etc/profile.d/zeek.sh\033[0m\n"
+fi
+
+"${ZEEK_BIN}/zeek" -v

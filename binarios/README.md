@@ -156,7 +156,7 @@ lab                 Ejecuta el servidor http 8000 en python para labs, creado ah
 dropinst            sftp cliente para guardar archivos, transferir o extraer
 nodeinst            Instala node en linux debian using nvm with npm
 elast-fileb-inst    Instala y configura elasticsearch, filebeat y envio suricata logs
-zeekinst            Zeek para debian 12 y 13
+zeekinst            Zeek para debian 12/13 (systemd) y macOS (brew + launchd)
 zeekclone           git clone para arch, sin usar yay. make and makefile
 oniuxinst           Instala cargo, oniux y curl ip
 fastinst            Instala fastfetch en Linux/macOS y conserva config; --force regenera con fastconf.
