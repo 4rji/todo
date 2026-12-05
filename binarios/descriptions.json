@@ -2370,6 +2370,7 @@
         "detailed_desc": [
             "Debian: adds the openSUSE security:zeek repo, installs to /opt/zeek and creates a systemd zeek.service.",
             "macOS: run without sudo; installs with brew, runs zeekctl deploy and adds a LaunchDaemon that runs zeekctl cron at boot and every 5 minutes.",
+            "macOS: moves zeekctl LogDir/SpoolDir out of the versioned Cellar into $(brew --prefix)/var/zeek so they exist and survive brew upgrade.",
             "",
             "Detects active interfaces and asks which one to monitor when there are several.",
             "Writes node.cfg, disables zeekctl mail and enables SSH logging and brute-force detection in local.zeek.",

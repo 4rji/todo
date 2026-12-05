@@ -70,14 +70,33 @@ install_mac() {
 
   brew install zeek
 
-  # brew compila zeek con etc=$(brew --prefix)/etc y var=$(brew --prefix)/var
   local prefix
   prefix="$(brew --prefix)"
   ZEEK_BIN="${prefix}/bin"
   ZEEK_ETC="${prefix}/etc"
   ZEEK_SITE="${prefix}/share/zeek/site"   # vive en el Cellar: brew upgrade lo pisa
-  ZEEK_SPOOL="${prefix}/var/spool/zeek"
-  ZEEK_LOGS="${prefix}/var/logs"
+
+  #--- el zeekctl.cfg de brew apunta LogDir/SpoolDir al Cellar versionado
+  #    (Cellar/zeek/<ver>/logs ni existe y brew upgrade lo cambia) -> moverlos a var/zeek
+  local data="${prefix}/var/zeek"
+  mkdir -p "${data}/logs" "${data}/spool"
+  set_zeekctl_opt LogDir         "${data}/logs"
+  set_zeekctl_opt SpoolDir       "${data}/spool"
+  set_zeekctl_opt BrokerDBDir    "${data}/spool/brokerstore"
+  set_zeekctl_opt FileExtractDir "${data}/spool/extract_files"
+  ZEEK_SPOOL="${data}/spool/zeek"
+  ZEEK_LOGS="${data}/logs"
+}
+
+#--- setear "Key = valor" en zeekctl.cfg (reemplaza o agrega)
+set_zeekctl_opt() {
+  local cfg="${ZEEK_ETC}/zeekctl.cfg"
+  if grep -q "^$1[[:space:]]*=" "$cfg"; then
+    sed -i.bak "s|^$1[[:space:]]*=.*|$1 = $2|" "$cfg"
+    rm -f "${cfg}.bak"
+  else
+    echo "$1 = $2" >> "$cfg"
+  fi
 }
 
 #--- servicio systemd (Debian)
