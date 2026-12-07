@@ -155,6 +155,7 @@ hyplinst            instala hyprland y descarga los dotfiles
 lab                 Ejecuta el servidor http 8000 en python para labs, creado ahora htb
 dropinst            sftp cliente para guardar archivos, transferir o extraer
 nodeinst            Instala node en linux debian using nvm with npm
+codexinst           Instala Claude Code, Codex, Gemini CLI o Cursor. Si hace falta npm, instala Node.js con nvm para el usuario actual.
 elast-fileb-inst    Instala y configura elasticsearch, filebeat y envio suricata logs
 zeekinst            Zeek para debian 12/13 (systemd) y macOS (brew + launchd)
 zeekclone           git clone para arch, sin usar yay. make and makefile
