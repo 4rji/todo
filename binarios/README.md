@@ -263,7 +263,7 @@ sshterminal         sshx para compartir una terminal en la pagina web, remota, r
 passcheck           Verifica contrasenas en api.pwnedpasswords.com
 stiginst            Utilidad de verificacion windows por la navy
 lsync               Para syncronizar carpetas, usando archivo lua, rsync. 
-goinst              Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin.
+goinst              Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin. Installs Go first on Linux or macOS if missing.
 goupdate            Installs the latest stable Go toolchain for the current user on Debian-based Linux.
 ipsdown             Baja una base de datos de abuseIP para ips maliciosas
 remotehealthinst    Instala el remotehealth como systectl servicio

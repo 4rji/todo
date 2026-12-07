@@ -46,6 +46,90 @@ msg() {
     if [[ $language == es ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi
 }
 
+# Build unprivileged. Elevate only system writes: the Go install and the final copy.
+as_root() {
+    if (( EUID == 0 )); then "$@"; else sudo "$@"; fi
+}
+
+fetch() {
+    if command -v curl >/dev/null; then
+        curl -fsSL "$1"
+    elif command -v wget >/dev/null; then
+        wget -qO- "$1"
+    else
+        printf '%s\n' "$(msg 'Se necesita curl o wget para descargar Go.' 'curl or wget is required to download Go.')" >&2
+        return 1
+    fi
+}
+
+# Install Go when missing: Homebrew on macOS when available, otherwise the
+# official go.dev tarball in /usr/local/go (distro packages are often too old).
+ensure_go() {
+    local dir os arch version
+    if command -v go >/dev/null; then return; fi
+    for dir in /usr/local/go/bin /opt/homebrew/bin /usr/local/bin; do
+        if [[ -x $dir/go ]]; then
+            export PATH="$dir:$PATH"
+            # Go from an earlier tarball install that never reached the shell rc.
+            if [[ $dir == /usr/local/go/bin ]]; then persist_go_path; fi
+            return
+        fi
+    done
+    printf '%s\n' "$(msg 'Go no está instalado. Instalando Go...' 'Go is not installed. Installing Go...')"
+    case $(uname -s) in
+        Linux) os=linux ;;
+        Darwin)
+            os=darwin
+            if command -v brew >/dev/null; then
+                brew install go
+                if command -v go >/dev/null; then return; fi
+            fi ;;
+        *)
+            printf '%s\n' "$(msg 'Sistema no soportado para instalar Go.' 'Unsupported OS for installing Go.')" >&2
+            exit 1 ;;
+    esac
+    case $(uname -m) in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        armv6l|armv7l) arch=armv6l ;;
+        i386|i686) arch=386 ;;
+        *)
+            printf '%s %s\n' "$(msg 'Arquitectura no soportada:' 'Unsupported architecture:')" "$(uname -m)" >&2
+            exit 1 ;;
+    esac
+    version=$(fetch 'https://go.dev/VERSION?m=text')
+    version=${version%%$'\n'*}
+    if [[ ! $version =~ ^go[0-9.]+$ ]]; then
+        printf '%s\n' "$(msg 'No se pudo obtener la versión actual de Go.' 'Could not determine the current Go version.')" >&2
+        exit 1
+    fi
+    # go.dev warns against extracting over an existing tree; any copy here is broken.
+    as_root rm -rf /usr/local/go
+    as_root mkdir -p /usr/local
+    fetch "https://go.dev/dl/$version.$os-$arch.tar.gz" | as_root tar -C /usr/local -xzf -
+    export PATH="/usr/local/go/bin:$PATH"
+    printf '%s %s\n' "$(msg 'Instalado:' 'Installed:')" "$(go version)"
+    persist_go_path
+}
+
+# A script cannot change its parent shell's PATH, so persist it in the user's shell rc.
+persist_go_path() {
+    local rc shell=${SHELL:-}
+    case ${shell##*/} in
+        zsh) rc=$HOME/.zshrc ;;
+        bash)
+            # macOS Terminal opens login shells, which read .bash_profile instead of .bashrc.
+            if [[ $(uname -s) == Darwin ]]; then rc=$HOME/.bash_profile; else rc=$HOME/.bashrc; fi ;;
+        *) rc=$HOME/.profile ;;
+    esac
+    if ! grep -qs '/usr/local/go/bin' "$rc"; then
+        printf '\n%s\n' 'export PATH=$PATH:/usr/local/go/bin' >> "$rc"
+        printf '%s %s\n' "$(msg 'Go agregado al PATH en' 'Go added to PATH in')" "$rc"
+    fi
+    printf '%s\n  %s\n' "$(msg 'Para usar go en esta terminal ejecuta (o abre una nueva):' 'To use go in this terminal run (or open a new one):')" \
+        "source $rc"
+}
+
 menu_rows() {
     local i name name_width=0
     local -a descriptions
@@ -203,6 +287,7 @@ case $bin in
         fi ;;
 esac
 printf '\n%s %s\n' "$(msg 'Instalando' 'Installing')" "$bin"
+ensure_go
 if [[ $bin == diskflow ]]; then
     project="$HOME/github/DiskFlow"
     if [[ ! -d $project ]]; then
@@ -227,11 +312,6 @@ if [[ ! -x $GOBIN/$bin ]]; then
     printf '%s %s\n' "$(msg 'Falta el ejecutable' 'Missing executable')" "$bin" >&2
     exit 1
 fi
-
-# Build unprivileged. Elevate only the final copy, as in the original installer.
-as_root() {
-    if (( EUID == 0 )); then "$@"; else sudo "$@"; fi
-}
 
 dest=/opt/4rji/bin
 as_root mkdir -p "$dest"

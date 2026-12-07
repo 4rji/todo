@@ -106,7 +106,7 @@
     },
     "goinst": {
         "name": "goinst",
-        "short_desc": "Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin.",
+        "short_desc": "Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin. Installs Go first on Linux or macOS if missing.",
         "detailed_desc": [
             "Type to filter tools, press Enter to install, or Esc to quit. Ctrl+L switches between Spanish (default) and English. Without fzf or with piped input, the numbered menu uses Shift+E to switch languages.",
             "",
@@ -116,7 +116,8 @@
             "",
             "Fetches the selected source from GitHub. For art-monitor, it prefers the local checkout at ~/github/linux-art-monitor. The Nmap frontend is installed as nmapx. The VirusTotal entry pins the last revision containing the requested main3.go curl client.",
             "Installing systemd-persist-audit also builds and installs fzf when it is missing from PATH.",
-            "Requires Go and network access. Add /opt/4rji/bin to PATH to run the installed tools by name."
+            "Installs Go when missing: on macOS uses Homebrew if available; otherwise (Linux or macOS without Homebrew) downloads the latest official go.dev tarball for the CPU architecture into /usr/local/go with sudo. Reuses Go found in /usr/local/go/bin or the Homebrew bin directories even when they are not in PATH. When Go lives in /usr/local/go, appends export PATH=$PATH:/usr/local/go/bin to the shell rc (~/.zshrc, ~/.bashrc, ~/.bash_profile on macOS bash, or ~/.profile) once, and prints the source command for the current terminal.",
+            "Requires network access and curl or wget. Add /opt/4rji/bin to PATH to run the installed tools by name."
         ]
     },
     "snicheck": {
