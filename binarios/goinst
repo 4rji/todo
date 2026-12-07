@@ -62,27 +62,40 @@ fetch() {
     fi
 }
 
-# Install Go when missing: Homebrew on macOS when available, otherwise the
+# Go 1.21+ downloads whatever newer toolchain a go.mod asks for. Older Go, such as
+# golang-go on Debian 12 (1.19), cannot even parse current go.mod files.
+go_usable() {
+    local out
+    out=$("$1" version 2>/dev/null) || return 1
+    [[ $out =~ go1\.([0-9]+) ]] && (( BASH_REMATCH[1] >= 21 ))
+}
+
+# Install Go when missing or too old: Homebrew on macOS when available, otherwise the
 # official go.dev tarball in /usr/local/go (distro packages are often too old).
 ensure_go() {
     local dir os arch version
-    if command -v go >/dev/null; then return; fi
+    if command -v go >/dev/null && go_usable go; then return; fi
     for dir in /usr/local/go/bin /opt/homebrew/bin /usr/local/bin; do
-        if [[ -x $dir/go ]]; then
+        if [[ -x $dir/go ]] && go_usable "$dir/go"; then
             export PATH="$dir:$PATH"
             # Go from an earlier tarball install that never reached the shell rc.
             if [[ $dir == /usr/local/go/bin ]]; then persist_go_path; fi
             return
         fi
     done
-    printf '%s\n' "$(msg 'Go no está instalado. Instalando Go...' 'Go is not installed. Installing Go...')"
+    if command -v go >/dev/null; then
+        printf '%s %s\n' "$(msg 'Go es demasiado viejo (se necesita 1.21 o más nuevo):' 'Go is too old (1.21 or newer required):')" "$(go version)"
+        printf '%s\n' "$(msg 'Instalando Go actual...' 'Installing current Go...')"
+    else
+        printf '%s\n' "$(msg 'Go no está instalado. Instalando Go...' 'Go is not installed. Installing Go...')"
+    fi
     case $(uname -s) in
         Linux) os=linux ;;
         Darwin)
             os=darwin
             if command -v brew >/dev/null; then
                 brew install go
-                if command -v go >/dev/null; then return; fi
+                if command -v go >/dev/null && go_usable go; then return; fi
             fi ;;
         *)
             printf '%s\n' "$(msg 'Sistema no soportado para instalar Go.' 'Unsupported OS for installing Go.')" >&2
@@ -103,7 +116,7 @@ ensure_go() {
         printf '%s\n' "$(msg 'No se pudo obtener la versión actual de Go.' 'Could not determine the current Go version.')" >&2
         exit 1
     fi
-    # go.dev warns against extracting over an existing tree; any copy here is broken.
+    # go.dev warns against extracting over an existing tree; any copy here is broken or too old.
     as_root rm -rf /usr/local/go
     as_root mkdir -p /usr/local
     fetch "https://go.dev/dl/$version.$os-$arch.tar.gz" | as_root tar -C /usr/local -xzf -
@@ -123,7 +136,8 @@ persist_go_path() {
         *) rc=$HOME/.profile ;;
     esac
     if ! grep -qs '/usr/local/go/bin' "$rc"; then
-        printf '\n%s\n' 'export PATH=$PATH:/usr/local/go/bin' >> "$rc"
+        # Prepend so it wins over an old distro Go in /usr/bin (golang-go on Debian).
+        printf '\n%s\n' 'export PATH=/usr/local/go/bin:$PATH' >> "$rc"
         printf '%s %s\n' "$(msg 'Go agregado al PATH en' 'Go added to PATH in')" "$rc"
     fi
     printf '%s\n  %s\n' "$(msg 'Para usar go en esta terminal ejecuta (o abre una nueva):' 'To use go in this terminal run (or open a new one):')" \
