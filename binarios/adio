@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# adios — borrado seguro de archivos y directorios (Linux y macOS)
+# adio — borrado seguro de archivos y directorios (Linux y macOS)
 #
-# Uso: adios [-y] <archivo|directorio> [más...]
+# Uso: adio [-y] <archivo|directorio> [más...]
 #   -y   no pedir confirmación al borrar directorios
 #
 # Por cada archivo: scrub (patrón DoD, si está) + shred 10 pasadas + ceros + borrar.
+# Muestra cada paso con una barra animada (avanza con el progreso real de scrub
+# y shred) y deja el historial: patrones de scrub, pasadas de shred, renombres.
+# También en directorios, archivo por archivo.
 # Si faltan las herramientas las instala (apt/dnf/yum/pacman/zypper/apk o brew).
 # Sin shred (ej. macOS sin Homebrew) usa un modo de respaldo: sobrescribe con
 # /dev/urandom 10 veces + ceros, renombra y borra.
@@ -114,41 +117,191 @@ instalar_herramientas() {
     detectar_herramientas
 }
 
+# ------------------------------------------------------------------ animación
+
+BARRA=24          # ancho de la barra
+CIAN='\033[1;36m'
+GRIS='\033[2m'
+GIRO=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+GIRO_I=0
+IND="  "          # sangría de las líneas de cada archivo (más en directorios)
+# Redibujar en la misma línea solo si la salida es una terminal; si no
+# (ej. adio x > log) quedan únicamente las líneas finales.
+ANIM=0
+BORRA=""
+if [ -t 1 ]; then
+    ANIM=1
+    BORRA='\r\033[K'
+fi
+
+# "  scrub   random   ██████████░░░░░░░░░░░░░░ 45% ⠹", redibujada en su lugar.
+# Con $6 = 1 la deja fija con ✓ y salta de línea (queda en el historial).
+# $1 etiqueta, $2 detalle, $3 hecho, $4 total, $5 texto a la derecha, $6 fin
+dibujar() {
+    local n=$BARRA i lleno="" vacio=""
+    [ "$6" != 1 ] && [ "$ANIM" != 1 ] && return 0
+    [ "$4" -gt 0 ] && n=$(($3 * BARRA / $4))
+    [ "$n" -gt "$BARRA" ] && n=$BARRA
+    for ((i = 0; i < BARRA; i++)); do
+        if [ "$i" -lt "$n" ]; then lleno="$lleno█"; else vacio="$vacio░"; fi
+    done
+    printf '%b%s%b%-7s%b %-8s %b%s%b%s%b%s ' "$BORRA" "$IND" "$AZUL" "$1" "$NC" "$2" \
+        "$CIAN" "$lleno" "$GRIS" "$vacio" "$NC" "${5:+ $5}"
+    if [ "$6" = 1 ]; then
+        printf '%b✓%b\n' "$VERDE" "$NC"
+    else
+        GIRO_I=$(((GIRO_I + 1) % ${#GIRO[@]}))
+        printf '%b%s%b' "$CIAN" "${GIRO[$GIRO_I]}" "$NC"
+    fi
+}
+
+# Línea fija sin barra: "  shred   renamed 5 times, removed ✓" ($3 = 1 pone ✓)
+linea() {
+    printf '%b%s%b%-7s%b %s' "$BORRA" "$IND" "$AZUL" "$1" "$NC" "$2"
+    [ "$3" = 1 ] && printf ' %b✓%b' "$VERDE" "$NC"
+    printf '\n'
+}
+
+# Si quedó una barra a medio dibujar (algo falló), bajar de línea
+cortar() { [ "$ANIM" = 1 ] && printf '\n'; return 0; }
+
+# Lee la salida de scrub carácter a carácter: cada "." de su barra (48 por
+# patrón) avanza la nuestra. Lo que no reconoce (errores) lo muestra tal cual.
+animar_scrub() {
+    local c buf="" pat="" pts=0 met="" r
+    while IFS= read -r -d '' -n1 c; do
+        if [ -n "$pat" ]; then
+            case "$c" in
+                .)
+                    [ "$pts" -lt 48 ] && pts=$((pts + 1))
+                    dibujar scrub "$pat" "$pts" 48 "$((pts * 100 / 48))%"
+                    ;;
+                "|")
+                    dibujar scrub "$pat" 1 1 "" 1
+                    pat=""
+                    buf=""
+                    ;;
+            esac
+            continue
+        fi
+        case "$c" in
+            $'\n')
+                case "$buf" in
+                    "scrub: using "*" patterns") met=${buf#scrub: using }; met=${met% patterns} ;;
+                    "scrub: padding "* | "") ;;
+                    "scrub: scrubbing "*" bytes")
+                        r=${buf% bytes}
+                        linea scrub "${met:-?} · ${r##* } bytes"
+                        ;;
+                    *) printf '%s%s\n' "$IND" "$buf" ;;
+                esac
+                buf=""
+                ;;
+            "|")
+                case "$buf" in
+                    "scrub: "*" ")
+                        pat=${buf#scrub: }
+                        pat=${pat%% *}
+                        pts=0
+                        dibujar scrub "$pat" 0 48 "0%"
+                        ;;
+                    *) buf="$buf$c" ;;
+                esac
+                ;;
+            *) buf="$buf$c" ;;
+        esac
+    done
+    [ -n "$pat" ] && cortar
+    return 0
+}
+
+# Lee shred -v línea a línea: una barra para todas las pasadas (en archivos
+# grandes shred agrega el % de cada pasada y la barra avanza más fino).
+# Al terminar deja la lista de patrones y los renombres.
+animar_shred() {
+    local l r n=0 ult=0 tot=0 pat pct pats="" ren=0 abierta=0
+    while IFS= read -r l; do
+        case "$l" in
+            *": pass "[0-9]*"/"[0-9]*" ("*")..."*)
+                r=${l##*: pass }        # "3/11 (249249)...512MiB/1.0GiB 50%"
+                n=${r%%/*}
+                r=${r#*/}
+                tot=${r%% *}
+                pat=${r#*\(}
+                pat=${pat%%\)*}
+                pct=0
+                case "$r" in *%) pct=${r##* }; pct=${pct%\%} ;; esac
+                case "$pct" in "" | *[!0-9]*) pct=0 ;; esac
+                if [ "$n" != "$ult" ]; then
+                    pats="$pats $pat"
+                    ult=$n
+                fi
+                dibujar shred "$n/$tot" $(((n - 1) * 100 + pct)) $((tot * 100)) "($pat)"
+                abierta=1
+                ;;
+            *": removing")
+                if [ "$abierta" = 1 ]; then
+                    dibujar shred "$n/$tot" 1 1 "" 1
+                    printf '%s%-7s %b%s%b\n' "$IND" "" "$GRIS" "${pats# }" "$NC"
+                    abierta=0
+                fi
+                ;;
+            *": renamed to "*) ren=$((ren + 1)) ;;
+            *": removed")
+                if [ "$ren" -gt 0 ]; then
+                    linea shred "renamed $ren times, removed" 1
+                else
+                    linea shred "removed" 1
+                fi
+                ;;
+            *)
+                [ "$abierta" = 1 ] && cortar
+                abierta=0
+                printf '%s%s\n' "$IND" "$l"
+                ;;
+        esac
+    done
+    [ "$abierta" = 1 ] && cortar
+    return 0
+}
+
 # -------------------------------------------------------------------- borrado
 
 # Respaldo sin shred: sobrescribe en el lugar (1<> abre sin truncar),
 # ceros al final, renombra para no dejar el nombre original y borra.
 sobrescribir_y_borrar() {
-    local f=$1 tam i nuevo
+    local f=$1 tam i nuevo tot=$((PASADAS + 1))
     tam=$(wc -c <"$f") || return 1
     tam=$((tam))
     if [ "$tam" -gt 0 ]; then
+        linea urandom "$tam bytes"
         for ((i = 1; i <= PASADAS; i++)); do
-            head -c "$tam" /dev/urandom 1<>"$f" || return 1
+            dibujar urandom "$i/$tot" $((i - 1)) "$tot" "(random)"
+            head -c "$tam" /dev/urandom 1<>"$f" || { cortar; return 1; }
         done
-        head -c "$tam" /dev/zero 1<>"$f" || return 1
+        dibujar urandom "$tot/$tot" "$PASADAS" "$tot" "(000000)"
+        head -c "$tam" /dev/zero 1<>"$f" || { cortar; return 1; }
         sync
+        dibujar urandom "$tot/$tot" 1 1 "" 1
     fi
     nuevo="$(dirname "$f")/.$(LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 16)"
-    mv -f -- "$f" "$nuevo" && rm -f -- "$nuevo"
+    mv -f -- "$f" "$nuevo" && rm -f -- "$nuevo" || return 1
+    linea urandom "renamed, removed" 1
 }
 
-# $1 = archivo, $2 = 1 para mostrar el progreso de scrub/shred
+# Borra un archivo mostrando cada paso
 borrar_archivo() {
-    local f=$1 verbose=$2 rc=0
+    local f=$1 rc=0
     chmod u+w "$f" 2>/dev/null
 
+    # LC_ALL=C: mensajes en inglés, que es lo que leen las animaciones
     if [ -n "$SCRUB" ] && [ -s "$f" ]; then
-        if [ "$verbose" = 1 ]; then
-            scrub -S -p dod "$f"
-        else
-            scrub -S -p dod "$f" >/dev/null 2>&1
-        fi || aviso "scrub falló en '$f', sigo igual."
+        LC_ALL=C scrub -S -p dod "$f" 2>&1 | animar_scrub ||
+            aviso "scrub falló en '$f', sigo igual."
     fi
 
-    [ "$verbose" = 1 ] && echo "Sobrescribiendo $PASADAS pasadas + ceros..."
     if [ -n "$SHRED" ]; then
-        "$SHRED" -f -z -u -n "$PASADAS" "$f" || rc=1
+        LC_ALL=C "$SHRED" -v -f -z -u -n "$PASADAS" "$f" 2>&1 | animar_shred || rc=1
     else
         sobrescribir_y_borrar "$f" || rc=1
     fi
@@ -170,10 +323,11 @@ contar_archivos() {
 # los directorios vacíos y los symlinks (sin seguirlos).
 borrar_directorio() {
     local d=$1 total=$2 n=0 fallos=0 f
+    local IND="    "     # las líneas de cada archivo, debajo de su [n/total]
     while IFS= read -r -d '' f; do
         n=$((n + 1))
-        printf '  [%d/%d] %s\n' "$n" "$total" "$f"
-        borrar_archivo "$f" 0 </dev/null || fallos=$((fallos + 1))
+        printf '  %b[%d/%d]%b %s\n' "$AMARILLO" "$n" "$total" "$NC" "$f"
+        borrar_archivo "$f" </dev/null || fallos=$((fallos + 1))
     done < <(find "$d" -type f -print0)
 
     if [ "$fallos" -gt 0 ]; then
@@ -286,7 +440,7 @@ for t in "${objetivos[@]}"; do
 
     elif [ -f "$t" ]; then
         printf '%bBorrado seguro IRREVERSIBLE de:%b %s\n' "$AMARILLO" "$NC" "$t"
-        if borrar_archivo "$t" 1; then
+        if borrar_archivo "$t"; then
             printf '%bListo:%b %s borrado de forma segura.\n' "$VERDE" "$NC" "$t"
         else
             fallos=$((fallos + 1))
