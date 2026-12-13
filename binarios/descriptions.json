@@ -106,7 +106,7 @@
     },
     "goinst": {
         "name": "goinst",
-        "short_desc": "Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin.",
+        "short_desc": "Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin. Installs Go first on Linux or macOS if missing.",
         "detailed_desc": [
             "Type to filter tools, press Enter to install, or Esc to quit. Ctrl+L switches between Spanish (default) and English. Without fzf or with piped input, the numbered menu uses Shift+E to switch languages.",
             "",
@@ -116,7 +116,8 @@
             "",
             "Fetches the selected source from GitHub. For art-monitor, it prefers the local checkout at ~/github/linux-art-monitor. The Nmap frontend is installed as nmapx. The VirusTotal entry pins the last revision containing the requested main3.go curl client.",
             "Installing systemd-persist-audit also builds and installs fzf when it is missing from PATH.",
-            "Requires Go and network access. Add /opt/4rji/bin to PATH to run the installed tools by name."
+            "Installs Go when missing: on macOS uses Homebrew if available; otherwise (Linux or macOS without Homebrew) downloads the latest official go.dev tarball for the CPU architecture into /usr/local/go with sudo. Reuses Go found in /usr/local/go/bin or the Homebrew bin directories even when they are not in PATH. When Go lives in /usr/local/go, appends export PATH=$PATH:/usr/local/go/bin to the shell rc (~/.zshrc, ~/.bashrc, ~/.bash_profile on macOS bash, or ~/.profile) once, and prints the source command for the current terminal.",
+            "Requires network access and curl or wget. Add /opt/4rji/bin to PATH to run the installed tools by name."
         ]
     },
     "snicheck": {
@@ -592,13 +593,8 @@
     },
     "adio": {
         "name": "adio",
-        "short_desc": "Elimina archivos de forma segura usando técnicas de borrado militar (DoD) y sobreescritura.",
-        "detailed_desc": "Este script borra archivos de manera segura utilizando una combinación de las herramientas 'scrub' y 'shred' para garantizar que los datos no puedan ser recuperados.\n\nUso: adio <archivo>\n\nEl proceso:\n1. Primero aplica 'scrub' con el patrón DoD (Department of Defense)\n2. Luego utiliza 'shred' para sobreescribir el archivo 10 veces con datos aleatorios\n3. Finalmente elimina el archivo del sistema\n\nIMPORTANTE: Una vez ejecutado, el archivo no podrá ser recuperado."
-    },
-    "adios": {
-        "name": "adios",
-        "short_desc": "Elimina directorios completos de forma segura aplicando técnicas de borrado militar recursivamente.",
-        "detailed_desc": "Este script borra directorios completos de manera segura, aplicando técnicas de borrado militar a todos los archivos dentro del directorio y sus subdirectorios.\n\nUso: adios <directorio>\n\nEl proceso:\n1. Recorre recursivamente el directorio y todos sus subdirectorios\n2. Aplica 'scrub' con el patrón DoD a cada archivo encontrado\n3. Luego utiliza 'shred' para sobreescribir cada archivo 10 veces con datos aleatorios\n4. Finalmente elimina el directorio completo y su contenido\n\nIMPORTANTE: Una vez ejecutado, los archivos y el directorio no podrán ser recuperados."
+        "short_desc": "Borrado seguro de archivos y/o directorios (scrub DoD + shred), Linux y macOS; instala lo que falte.",
+        "detailed_desc": "Borra de forma segura e irreversible archivos y directorios completos. Reemplaza al viejo 'adio' (archivos) y a 'adios' (carpetas), que ahora es este mismo script con el nombre 'adio'.\n\nUso: adio [-y] <archivo|directorio> [más...]\n  -y   no pedir confirmación para directorios\n\nEl proceso, por cada archivo:\n1. 'scrub' con el patrón DoD (si está instalado)\n2. 'shred' (gshred en macOS) 10 pasadas aleatorias + ceros, y lo elimina\n3. Sin shred: respaldo con /dev/urandom 10 veces + ceros, renombra y borra\nMuestra cada paso con una barra animada que avanza con el progreso real (patrones de scrub, pasadas de shred, renombres) y deja el historial; también en directorios, archivo por archivo.\nEn directorios recorre todo (incluye ocultos), no sigue symlinks y al final elimina la carpeta.\n\nDetecta Linux (apt/dnf/yum/pacman/zypper/apk) o macOS (Homebrew) e instala coreutils y scrub si faltan. Rechaza symlinks, '/', el home y directorios del sistema. Si algo falla lo avisa y sale con error en vez de decir 'Listo'.\n\nIMPORTANTE: no se puede recuperar. En SSD/APFS/btrfs sobrescribir no garantiza borrado físico: usar cifrado de disco."
     },
     "proxyverifica": {
         "name": "proxyverifica",
@@ -2367,6 +2363,19 @@
             "Source folder zeektest in binarios-go.",
             "",
             "Shows timestamps, source and destination IPs, DNS queries, query types and response codes."
+        ]
+    },
+    "zeekinst": {
+        "name": "zeekinst",
+        "short_desc": "Installs Zeek in standalone mode with autostart on Debian 12/13 (systemd) or macOS (Homebrew + launchd).",
+        "detailed_desc": [
+            "Debian: adds the openSUSE security:zeek repo, installs to /opt/zeek and creates a systemd zeek.service.",
+            "macOS: run without sudo; installs with brew, runs zeekctl deploy and adds a LaunchDaemon that runs zeekctl cron at boot and every 5 minutes.",
+            "macOS: moves zeekctl LogDir/SpoolDir out of the versioned Cellar into $(brew --prefix)/var/zeek so they exist and survive brew upgrade.",
+            "",
+            "Detects active interfaces and asks which one to monitor when there are several.",
+            "Writes node.cfg, disables zeekctl mail and enables SSH logging and brute-force detection in local.zeek.",
+            "Safe to re-run: the local.zeek block is added only once."
         ]
     },
     "art-monitor": {

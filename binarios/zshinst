@@ -6,6 +6,8 @@ show_help() {
 Uso: zshinst [-s | --solo-p10k]
 
 Detecta Linux o macOS y configura Zsh, Oh My Zsh, Powerlevel10k y sus plugins.
+Instala Atuin para buscar en el historial local con Ctrl+R, sin sincronización
+automática ni consultas de actualizaciones.
 Después ejecuta neofinst, tmuxinst, nanoinst, bashfun y herralias, en ese orden.
 La instalación completa respalda ~/.zshrc antes de reemplazarlo.
 
@@ -212,6 +214,37 @@ EOF
   fi
 }
 
+configure_atuin() {
+  local atuin_dir path_line rc
+  if ! command -v atuin >/dev/null 2>&1; then
+    if [[ -x "$HOME/.atuin/bin/atuin" ]]; then
+      export PATH="$HOME/.atuin/bin:$PATH"
+    elif [[ "$platform" == Darwin ]]; then
+      brew install atuin
+    else
+      curl -fsSL https://github.com/atuinsh/atuin/releases/latest/download/atuin-installer.sh \
+        -o "$work_dir/atuin-installer.sh"
+      ATUIN_NO_MODIFY_PATH=1 sh "$work_dir/atuin-installer.sh"
+      export PATH="$HOME/.atuin/bin:$PATH"
+    fi
+  fi
+
+  atuin config set update_check false
+  atuin config set auto_sync false
+
+  # Un hook preexistente también necesita el binario en el PATH al iniciar Zsh.
+  atuin_dir=$(dirname "$(command -v atuin)")
+  printf -v path_line '(( $+commands[atuin] )) || path+=(%q)' "$atuin_dir"
+  rc=$(resolve_links "${ZDOTDIR:-$HOME}/.zshrc")
+  if [[ ! -f "$rc" ]] || ! grep -Fxq "$path_line" "$rc"; then
+    if [[ -f "$rc" ]]; then cp -p "$rc" "$work_dir/atuin.zshrc"; fi
+    printf '%s\n' "$path_line" > "$work_dir/atuin.zshrc"
+    if [[ -f "$rc" ]]; then cat "$rc" >> "$work_dir/atuin.zshrc"; fi
+    mv -f "$work_dir/atuin.zshrc" "$rc"
+  fi
+  atuin setup --only --shell-history --shells zsh
+}
+
 configure_prompt() {
   local preset="$HOME/.p10k.zsh"
   curl -fsSL https://raw.githubusercontent.com/4rji/archivos-b/main/p10k.zsh -o "$work_dir/preset"
@@ -245,6 +278,7 @@ if [[ "$mode" != prompt ]]; then
   esac
   run_step Dependencias install_dependencies
   if [[ "$mode" == full ]]; then run_step Zsh configure_zsh; fi
+  run_step Atuin configure_atuin
 fi
 
 # Si se conservó el .zshrc, agregar el nombre una sola vez.

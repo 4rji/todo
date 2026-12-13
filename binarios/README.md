@@ -92,7 +92,7 @@ coll                Muestra comandos con colores con batcat y un tmp archivo
 apache9000          Modifica la configuracion de apache para correr en el puerto 80 y otro puerto
 pwdc                Copia el directorio actual con pwd y xclip
 grubp               Crea una copia de grub, boot, efi y la guarda en /var/lib/os-system, restaura tambien
-mk                  Crea markitdown de los archivos ./mk file
+mk                  Crea markitdown de uno o varios archivos (./mk a.pdf b.docx) y muestra wc -l
 mann                [en GitHub] [goinst #9] Searches an interactive reference of system administration and networking commands.
 voces               Generates voices using OpenAI.
 
@@ -155,8 +155,9 @@ hyplinst            instala hyprland y descarga los dotfiles
 lab                 Ejecuta el servidor http 8000 en python para labs, creado ahora htb
 dropinst            sftp cliente para guardar archivos, transferir o extraer
 nodeinst            Instala node en linux debian using nvm with npm
+codexinst           Instala Claude Code, Codex, Gemini CLI o Cursor. Si hace falta npm, instala Node.js con nvm para el usuario actual.
 elast-fileb-inst    Instala y configura elasticsearch, filebeat y envio suricata logs
-zeekinst            Zeek para debian 12 y 13
+zeekinst            Zeek para debian 12/13 (systemd) y macOS (brew + launchd)
 zeekclone           git clone para arch, sin usar yay. make and makefile
 oniuxinst           Instala cargo, oniux y curl ip
 fastinst            Instala fastfetch en Linux/macOS y conserva config; --force regenera con fastconf.
@@ -212,7 +213,7 @@ githubinst          Instala github desktop en kali
 pythonscritps       instala requerimientos y baje scritps del curso de python
 obsidianinst        Instala obsidian en deb, baja paquete e instala notas 
 zeroinst            Script para zero raspberry
-zshinst             Detecta Linux o macOS e instala Zsh, Oh My Zsh, Powerlevel10k y plugins. Ejecuta neofinst, tmuxinst, nanoinst, bashfun y herralias. Con -s conserva la base y con --solo-p10k configura solo el prompt.
+zshinst             Detecta Linux o macOS e instala Zsh, Oh My Zsh, Powerlevel10k, plugins y Atuin para buscar el historial local con Ctrl+R, sin sincronización automática ni consultas de actualizaciones. Ejecuta neofinst, tmuxinst, nanoinst, bashfun y herralias. Con -s conserva la base y con --solo-p10k configura solo el prompt.
 tmuxinst            Archivos para la configuracion de tmux, lo instala. con B
 neofetchinst        Instala y personaliza neofetch para ppg1
 kittyinst           Instala kitty en Linux/macOS y baja su configuracion
@@ -263,7 +264,7 @@ sshterminal         sshx para compartir una terminal en la pagina web, remota, r
 passcheck           Verifica contrasenas en api.pwnedpasswords.com
 stiginst            Utilidad de verificacion windows por la navy
 lsync               Para syncronizar carpetas, usando archivo lua, rsync. 
-goinst              Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin.
+goinst              Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin. Installs Go first on Linux or macOS if missing.
 goupdate            Installs the latest stable Go toolchain for the current user on Debian-based Linux.
 ipsdown             Baja una base de datos de abuseIP para ips maliciosas
 remotehealthinst    Instala el remotehealth como systectl servicio
@@ -315,8 +316,7 @@ pas                 Copia el contenido del portapapeles en la variable $htcon
 calibresend         Envia por ssh archivos a calibre
 certgenerator       Crea certificados de cloudflare, para cert y cer key
 https-bloq-boots    Reads IPs from ips.txt and blocks HTTPS traffic with iptables TARPIT and DROP rules.
-adio                borra un archivo con scrub                                                         
-adios               borra toda una carpeta con scrub                                                   
+adio                borrado seguro de archivos y/o carpetas (scrub+shred, muestra el progreso, instala lo que falte; Linux y macOS)
 todob               actualiza binarios, funciones, alias y 2-4rji.sh; -x instala herrabin segun el OS
 herrabinX           wrapper de todob -x; detecta apt, dnf, yum, pacman o brew
 herrabinp           wrapper compatible de herrabin para todob -x

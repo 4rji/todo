@@ -23,6 +23,21 @@ run_cmd() {
   echo
 }
 
+commit_and_push() {
+  local diff_status=0
+  git add . || return $?
+  git diff --cached --quiet --ignore-submodules=none -- || diff_status=$?
+  if (( diff_status > 1 )); then
+    return "$diff_status"
+  fi
+  if (( diff_status == 1 )) || git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    git commit -m "$commit_msg" || return $?
+  else
+    echo "No staged changes. Pushing existing commits."
+  fi
+  git push
+}
+
 show_menu() {
   echo -e "${YELLOW}=============================="
   echo "        GIT QUICK MENU"
@@ -30,7 +45,7 @@ show_menu() {
   echo "Repo: $(basename "$(pwd)")"
   echo "Path: $(pwd)"
   echo
-  echo -e "${CYAN}1)${NC} git add . && git commit -m \"${commit_msg}\" && git push"
+  echo -e "${CYAN}1)${NC} Stage changes, commit if needed, then push"
   echo -e "${CYAN}2)${NC} git status"
   echo -e "${CYAN}3)${NC} git fetch && git pull"
   echo -e "${CYAN}4)${NC} git fetch && git pull --rebase"
@@ -50,7 +65,7 @@ while true; do
   case "$opt" in
     1)
       echo -e "\n${CYAN}Running commit flow...${NC}"
-      git add . && git commit -m "$commit_msg" && git push
+      commit_and_push
       code=$?
       echo
       if [ $code -eq 0 ]; then

@@ -1,0 +1,16 @@
+1. \r (carriage return)
+print(f"\r  {bar} {pct:5.1f}%  ...", end="", flush=True)
+- \r devuelve el cursor al inicio de la línea.
+- end="" evita el salto de línea.
+- Cada impresión sobrescribe la anterior, así parece que la barra avanza.
+- flush=True fuerza que el texto salga ya. Sin eso, stdout con buffer no muestra nada hasta llenar el buffer.
+
+2. Caracteres de bloque Unicode
+filled = int(width * done / total)
+bar = GREEN("█" * filled) + DIM("░" * (width - filled))
+- █ es lo completado y ░ lo pendiente.
+- filled es la regla de tres: ancho × fracción descargada.
+
+3. Códigos de color ANSI
+- GREEN(...) y DIM(...) envuelven el texto en \033[32m...\033[0m.
+- Son secuencias de escape de la terminal, no de Python.
