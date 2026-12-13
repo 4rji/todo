@@ -12,6 +12,10 @@ else
     echo "Current=where_is_my_sddm_theme" | sudo tee -a /etc/sddm.conf > /dev/null
 fi
 
+# 1b. Desactiva el teclado virtual (SDDM usa qtvirtualkeyboard por defecto)
+sudo mkdir -p /etc/sddm.conf.d
+echo -e "[General]\nInputMethod=" | sudo tee /etc/sddm.conf.d/no-virtualkbd.conf > /dev/null
+
 # 2. Crea carpeta de fondos y copia la imagen
 sudo mkdir -p /usr/share/sddm/themes/where_is_my_sddm_theme/backgrounds
 sudo cp /home/4rji/.config/Wallpaper/guacamaya.jpg /usr/share/sddm/themes/where_is_my_sddm_theme/backgrounds/
