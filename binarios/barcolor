@@ -1,0 +1,181 @@
+#!/usr/bin/env zsh
+# barcolor: cambia el color de la barra de powerlevel10k en esta máquina.
+#
+#   ./barcolor          muestra los colores, previsualiza y aplica el que elijas
+#   ./barcolor 53       aplica el color 53 directamente
+#   ./barcolor reset    vuelve al color original
+#
+# Es autónomo: cópialo a otra máquina y ejecútalo. La primera vez agrega una
+# línea a ~/.zshrc (con copia de seguridad). El color se guarda en
+# ~/.p10k-color.zsh; nunca modifica ~/.p10k.zsh.
+
+ZD=${ZDOTDIR:-$HOME}
+RC=$ZD/.zshrc
+P10K=${POWERLEVEL9K_CONFIG_FILE:-$ZD/.p10k.zsh}
+[[ -r $P10K ]] || P10K=$HOME/.p10k.zsh
+OUT=$ZD/.p10k-color.zsh
+NAME=${host_nombre:-${HOST%%.*}}
+
+die() { print -u2 -r -- "barcolor: $1"; exit 1 }
+
+# ---------------------------------------------------------------- colores
+
+# Devuelve 0 si el fondo $1 (0-255) es claro y necesita texto oscuro.
+is_light() {
+  local -i n=$1 r g b
+  local -a lv=(0 95 135 175 215 255)
+  if (( n < 16 )); then
+    # Los 16 primeros dependen del tema del terminal; esto es lo habitual.
+    [[ $n == (7|9|10|11|13|14|15) ]]
+    return
+  elif (( n < 232 )); then
+    (( n -= 16 ))
+    r=$lv[$(( n / 36 + 1 ))] g=$lv[$(( n / 6 % 6 + 1 ))] b=$lv[$(( n % 6 + 1 ))]
+  else
+    (( r = g = b = 8 + (n - 232) * 10 ))
+  fi
+  # Luminancia relativa; en 0.179 el texto blanco y el negro contrastan igual.
+  (( 0.2126*(r/255.0)**2.2 + 0.7152*(g/255.0)**2.2 + 0.0722*(b/255.0)**2.2 > 0.179 ))
+}
+
+cell() {
+  local fg=255
+  is_light $1 && fg=232
+  print -Pn "%K{$1}%F{$fg}${(l:4:)1}%f%k"
+}
+
+palette() {
+  local i
+  print -P "\n%BRecomendados (oscuros, el texto se lee bien)%b"
+  for i in 17 18 22 23 24 52 53 54 58 88 89 94 234 236; do cell $i; done
+  print -P "\n\n%BBásicos%b"
+  for i in {0..15}; do cell $i; done
+  print -P "\n\n%BTodos%b"
+  for i in {16..231}; do cell $i; (( (i - 15) % 18 )) || print; done
+  print -P "\n%BGrises%b"
+  for i in {232..255}; do cell $i; (( (i - 231) % 12 )) || print; done
+}
+
+preview() {
+  local n=$1 fg=255 sep="%F{242}"
+  is_light $n && fg=232
+  sep+="%F{$fg}"
+  print -P "\n  %F{238}╭─%F{$n}%K{$n}%F{$fg}  $sep %B${NAME//\%/%%}%b $sep  %B~/proyectos/demo%b %k%F{$n}%f   color $n"
+  print -P "  %F{238}╰─%f ls -la\n"
+}
+
+current() {
+  local c
+  [[ -r $OUT ]] && c=$(sed -n 's/^typeset -g POWERLEVEL9K_BACKGROUND=\([0-9]*\)$/\1/p' $OUT)
+  [[ -n $c ]] || c=$(sed -n 's/^ *typeset -g POWERLEVEL9K_BACKGROUND=\([0-9]*\).*/\1/p' $P10K | tail -n 1)
+  print -r -- $c
+}
+
+# ---------------------------------------------------------------- guardar
+
+# Escribe ~/.p10k-color.zsh. Sin argumento, sin colores (= original).
+write_config() {
+  local tmp=$OUT.tmp.$$
+  {
+    print -r -- '# Generado por barcolor. No lo edites: ejecuta barcolor para cambiar el color.'
+    if [[ -n $1 ]]; then
+      print -r -- "typeset -g POWERLEVEL9K_BACKGROUND=$1"
+      if is_light $1; then
+        cat <<'EOF'
+typeset -g POWERLEVEL9K_DIR_FOREGROUND=235
+typeset -g POWERLEVEL9K_DIR_SHORTENED_FOREGROUND=238
+typeset -g POWERLEVEL9K_DIR_ANCHOR_FOREGROUND=232
+typeset -g POWERLEVEL9K_OS_ICON_FOREGROUND=232
+typeset -g POWERLEVEL9K_IP_FOREGROUND=235
+typeset -g POWERLEVEL9K_WIFI_FOREGROUND=235
+typeset -g POWERLEVEL9K_STATUS_OK_FOREGROUND=22
+# La IP lleva su propio color dentro del texto; se quita para que se lea.
+(( ! $+POWERLEVEL9K_IP_CONTENT_EXPANSION )) ||
+  typeset -g POWERLEVEL9K_IP_CONTENT_EXPANSION=${POWERLEVEL9K_IP_CONTENT_EXPANSION//\%<->F/}
+# El degradado del nombre del host es claro; aquí va en negro.
+(( ! $+functions[prompt_hola] )) ||
+  typeset -g POWERLEVEL9K_HOLA_CONTENT_EXPANSION='%B%F{232}${host_nombre}%b'
+EOF
+      else
+        cat <<'EOF'
+typeset -g POWERLEVEL9K_DIR_FOREGROUND=252
+typeset -g POWERLEVEL9K_DIR_SHORTENED_FOREGROUND=248
+typeset -g POWERLEVEL9K_DIR_ANCHOR_FOREGROUND=255
+typeset -g POWERLEVEL9K_IP_FOREGROUND=252
+typeset -g POWERLEVEL9K_WIFI_FOREGROUND=252
+EOF
+      fi
+    fi
+    cat <<'EOF'
+
+# Al cambiar este archivo, las terminales abiertas se actualizan solas.
+typeset -g _barcolor_file=${${(%):-%x}:a}
+typeset -g _barcolor_loaded="$(<$_barcolor_file)"
+_barcolor_sync() {
+  [[ -r $_barcolor_file && "$(<$_barcolor_file)" != "$_barcolor_loaded" ]] || return 0
+  source ${POWERLEVEL9K_CONFIG_FILE:-~/.p10k.zsh}
+  source $_barcolor_file
+  (( ! $+functions[p10k] )) || p10k reload
+}
+autoload -Uz add-zsh-hook && add-zsh-hook precmd _barcolor_sync
+export BARCOLOR_ACTIVE=1
+EOF
+  } >| $tmp && mv -f -- $tmp $OUT || die "no pude escribir $OUT"
+}
+
+install_hook() {
+  grep -qF '.p10k-color.zsh' $RC 2>/dev/null && return
+  if [[ -e $RC ]]; then
+    cp -p -- $RC $RC.bak.barcolor || die "no pude hacer la copia de $RC"
+  fi
+  print -r -- '
+# Color de la barra de esta máquina (lo genera barcolor)
+[[ -r ${ZDOTDIR:-~}/.p10k-color.zsh ]] && source ${ZDOTDIR:-~}/.p10k-color.zsh' >> $RC ||
+    die "no pude modificar $RC"
+  print -r -- "Agregué una línea a $RC (copia en $RC.bak.barcolor)"
+}
+
+apply() {
+  write_config $1
+  install_hook
+  if [[ -n $1 ]]; then
+    print -P "%F{76}✔%f Barra en color $1. Para volver al original: $ZSH_SCRIPT reset"
+  else
+    print -P "%F{76}✔%f Barra con el color original."
+  fi
+  [[ -n $BARCOLOR_ACTIVE ]] ||
+    print -P "Solo esta primera vez, ejecuta %Bexec zsh%b para verlo. Después cambia al instante."
+}
+
+# ---------------------------------------------------------------- inicio
+
+[[ -r $P10K ]] || die "no encuentro ~/.p10k.zsh; ¿tienes powerlevel10k configurado?"
+
+case $1 in
+  (-h|--help) sed -n '2,10s/^# \{0,1\}//p' $ZSH_SCRIPT; exit ;;
+  (reset) apply; exit ;;
+  (<0-255>) apply $(( 10#$1 )); exit ;;
+  (?*) die "'$1' no es válido; usa un número de 0 a 255, o reset" ;;
+esac
+
+palette
+now=$(current)
+if [[ -n $now ]]; then
+  print -P "\n%BColor actual%b"
+  preview $now
+fi
+
+pick=
+while true; do
+  if [[ -n $pick ]]; then
+    read -r "ans?Enter = aplicar $pick, otro número = probar, q = salir: " || exit 1
+  else
+    read -r "ans?Número de color (0-255), q = salir: " || exit 1
+  fi
+  case $ans in
+    (q|Q) print "Sin cambios."; exit ;;
+    (<0-255>) pick=$(( 10#$ans )); preview $pick ;;
+    ('') [[ -z $pick ]] || { apply $pick; exit } ;;
+    (*) print "Escribe un número de 0 a 255." ;;
+  esac
+done
