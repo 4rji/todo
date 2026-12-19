@@ -900,6 +900,7 @@ virus_total                [en binarios-go] [goinst #25] Checks IP reputation in
 voice-tool                 [en binarios-go] [goinst #26] Converts text to MP3 using OpenAI voices and embedded voice profiles.
 art-monitor                [en GitHub] [goinst #28] Monitors local and remote Linux and macOS hosts from a Go CLI. A macOS app is also available.
 diskflow                    [en GitHub] [goinst #29] Builds the Disk Flow Wails desktop app for benchmarking disk speed, IOPS and latency.
+webid                      [en binarios-go] [goinst #30] Shows how a website identifies itself: server, framework, CDN, headers, cookies and TLS certificate, in color tables.
 
 ###-Descontinuados
 gobuilder           Crea la estructura en main.go de un script, para go

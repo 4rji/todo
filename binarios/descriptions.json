@@ -116,6 +116,7 @@
             "",
             "Fetches the selected source from GitHub. For art-monitor, it prefers the local checkout at ~/github/linux-art-monitor. The Nmap frontend is installed as nmapx. The VirusTotal entry pins the last revision containing the requested main3.go curl client.",
             "Installing systemd-persist-audit also builds and installs fzf when it is missing from PATH.",
+            "Prefers the Go release installed by goupdate in ~/.local/opt/go-oficial/actual/bin when present, even if an older go comes first in PATH.",
             "Installs Go when missing: on macOS uses Homebrew if available; otherwise (Linux or macOS without Homebrew) downloads the latest official go.dev tarball for the CPU architecture into /usr/local/go with sudo. Reuses Go found in /usr/local/go/bin or the Homebrew bin directories even when they are not in PATH. When Go lives in /usr/local/go, appends export PATH=$PATH:/usr/local/go/bin to the shell rc (~/.zshrc, ~/.bashrc, ~/.bash_profile on macOS bash, or ~/.profile) once, and prints the source command for the current terminal.",
             "Requires network access and curl or wget. Add /opt/4rji/bin to PATH to run the installed tools by name."
         ]
@@ -2397,6 +2398,19 @@
             "",
             "Search terms: speed disk, disk speed, disk benchmark, SSD, HDD, velocidad de disco, lectura, escritura.",
             "Source: https://github.com/4rji/DiskFlow"
+        ]
+    },
+    "webid": {
+        "name": "webid",
+        "short_desc": "[en binarios-go] [goinst #30] Shows how a website identifies itself: server, framework, CDN, headers, cookies and TLS certificate, in color tables.",
+        "detailed_desc": [
+            "Source folder webid in binarios-go. Standalone, with no dependencies.",
+            "",
+            "Run webid example.com or webid https://example.com/login. Without a scheme it tries HTTPS first and falls back to HTTP only when HTTPS cannot be reached.",
+            "Warns about signals that contradict each other, such as a Via header that does not match the Server header, an untrusted certificate, or a site that answers 200 to any path.",
+            "Sends only GET requests: the page and its redirects, the favicon, port 80 and one random path. It does not log in, scan ports or guess paths.",
+            "",
+            "Options: -d saves the report to a file named after the host, -only-page skips the extra requests, -color auto|always|never, -timeout and -ua."
         ]
     },
     "ezuri": {
