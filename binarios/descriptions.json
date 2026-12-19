@@ -2404,8 +2404,10 @@
         "name": "webid",
         "short_desc": "[en binarios-go] [goinst #30] Shows a site's server, framework, CDN, HTTP headers, cookies and TLS certificate.",
         "detailed_desc": [
-            "The executable is installed separately through goinst (option 30) from the binarios-go repository.",
-            "Displays the report in color-coded tables and requires no external runtime dependencies.",
+            "This collection does not bundle the webid executable.",
+            "Option 30 in goinst builds webid from binarios-go and installs it at /opt/4rji/bin/webid.",
+            "",
+            "The tool uses only the Go standard library and displays results in color-coded tables.",
             "",
             "Run webid example.com or webid https://example.com/login. Without a scheme it tries HTTPS first and falls back to HTTP only when HTTPS cannot be reached.",
             "Warns about signals that contradict each other, such as a Via header that does not match the Server header, an untrusted certificate, or a site that answers 200 to any path.",
