@@ -2404,6 +2404,10 @@
         "name": "webid",
         "short_desc": "[en binarios-go] [goinst #30] Shows a site's server, framework, CDN, HTTP headers, cookies and TLS certificate.",
         "detailed_desc": [
+            "Shows the page title, HTTP status, protocol, IP addresses and response time.",
+            "Highlights response headers that help identify the server, framework, CDN or WAF.",
+            "Lists page scripts and redirects, checks the TLS certificate and flags unexpected responses.",
+            "",
             "This collection does not bundle the webid executable.",
             "Option 30 in goinst builds webid from binarios-go and installs it at /opt/4rji/bin/webid.",
             "",
