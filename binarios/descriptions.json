@@ -115,6 +115,7 @@
             "Removes the temporary binaries on exit.",
             "",
             "Fetches the selected source from GitHub. For art-monitor, it prefers the local checkout at ~/github/linux-art-monitor. The Nmap frontend is installed as nmapx. The VirusTotal entry pins the last revision containing the requested main3.go curl client.",
+            "For portmon it first looks for ~/Documents/GitHub/binarios-go/portmon, then falls back to the GitHub repository.",
             "Installing systemd-persist-audit also builds and installs fzf when it is missing from PATH.",
             "Prefers the Go release installed by goupdate in ~/.local/opt/go-oficial/actual/bin when present, even if an older go comes first in PATH.",
             "Installs Go when missing: on macOS uses Homebrew if available; otherwise (Linux or macOS without Homebrew) downloads the latest official go.dev tarball for the CPU architecture into /usr/local/go with sudo. Reuses Go found in /usr/local/go/bin or the Homebrew bin directories even when they are not in PATH. When Go lives in /usr/local/go, appends export PATH=$PATH:/usr/local/go/bin to the shell rc (~/.zshrc, ~/.bashrc, ~/.bash_profile on macOS bash, or ~/.profile) once, and prints the source command for the current terminal.",
@@ -2419,6 +2420,16 @@
             "",
             "Each report is also saved to <host>.md. Run webid list.txt to scan every domain in a file, one per line; a site that does not answer gets no file.",
             "Options: -q only saves, -no-save only shows, -only-page skips the extra requests, -color auto|always|never, -timeout and -ua."
+        ]
+    },
+    "portmon": {
+        "name": "portmon",
+        "short_desc": "[en binarios-go] [goinst #31] Tracks TCP/UDP changes across Linux reboots with UTC timestamps, locally or over SSH.",
+        "detailed_desc": [
+            "Records listening TCP and unconnected UDP sockets on Linux with the bind address, the boot ID and the time since boot. SSH failures preserve the last successful inventory.",
+            "Run portmon local -e 1s for startup timing, portmon local -o for one snapshot or portmon ips.txt -u admin -t 60 for hourly checks. The default interval is 30 minutes.",
+            "Remote monitoring requires SSH key authentication and a verified entry for each IP in known_hosts.",
+            "Writes changes to <name>_scan.log and keeps state in <name>_scan.json. Run portmon -h for help or portmon -s for the optional startup unit."
         ]
     },
     "ezuri": {

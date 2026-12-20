@@ -42,6 +42,7 @@ add_tool zeektest 'Consulta eventos DNS de Zeek en Elasticsearch y muestra sus c
 add_tool art-monitor 'linux-art-monitor: muestra recursos de equipos Linux y macOS en local o por SSH.' 'linux-art-monitor: show resource usage on local or remote Linux and macOS hosts over SSH.'
 add_tool diskflow 'App de escritorio Wails. Mide velocidad de lectura y escritura de disco (disk speed), IOPS y latencia en SSD, HDD y almacenamiento de red.' 'Wails desktop app. Benchmark disk speed, read/write throughput, IOPS and latency on SSDs, HDDs and network storage.'
 add_tool webid 'Identifica cómo se presenta un sitio web: servidor, framework, CDN, cabeceras, cookies y certificado TLS, en tablas de color.' 'Identify how a website presents itself: server, framework, CDN, headers, cookies, and TLS certificate, in color tables.'
+add_tool portmon 'Registra en UTC aperturas y cierres TCP/UDP y tiempos de arranque en Linux, en local o por SSH.' 'Track TCP/UDP changes and boot times in UTC on Linux hosts, locally or over SSH.'
 
 msg() {
     if [[ $language == es ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi
@@ -278,7 +279,11 @@ build_tool() {
             ref=321f50d3be1576790a03d9c8c424bb63125fbcd2
             target=main3.go ;;
     esac
-    checkout_source "$repo" "$directory" "$ref" "$source_url"
+    if [[ $bin == portmon && -f $HOME/Documents/GitHub/binarios-go/portmon/go.mod ]]; then
+        cd "$HOME/Documents/GitHub/binarios-go/portmon"
+    else
+        checkout_source "$repo" "$directory" "$ref" "$source_url"
+    fi
     if [[ $bin == backd && ! -f go.mod ]]; then
         go mod init github.com/4rji/backd
         go mod tidy
@@ -286,6 +291,8 @@ build_tool() {
     if [[ $bin == tun2socks ]]; then
         # This fork's gVisor dependency needs Go 1.25 build constraints.
         CGO_ENABLED=0 GOTOOLCHAIN=go1.25.12 go build -o "$GOBIN/$bin" "$target"
+    elif [[ $bin == portmon ]]; then
+        CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$GOBIN/$bin" "$target"
     else
         go build -o "$GOBIN/$bin" "$target"
     fi
@@ -352,6 +359,11 @@ case $bin in
         printf '%s\n  %s\n' "$(msg 'Para usar la configuración de ejemplo:' 'To use the sample configuration:')" \
             "honeypot -confCore $examples/beelzebub.yaml -confServices $examples/services" ;;
     lanwatchgo) printf '%s\n' "$(msg 'Panel web local: lanwatchgo serve' 'Local web dashboard: lanwatchgo serve')" ;;
+    portmon)
+        printf '%s\n' "$(msg 'Monitoreo TCP/UDP de Linux en UTC' 'Linux TCP/UDP monitoring in UTC')"
+        printf '  %s\n' 'portmon local -e 1s' 'portmon 192.168.1.10 -u admin' \
+            'portmon ips.txt -u admin -t 60' 'portmon local -o'
+        printf '%s\n' "$(msg 'Usa portmon -h para ver la ayuda o portmon -s para la unidad systemd.' 'Run portmon -h for help or portmon -s for the systemd unit.')" ;;
     ssh_fzf|chismes|nmapx)
         case $bin in
             ssh_fzf) deps=(fzf) ;;

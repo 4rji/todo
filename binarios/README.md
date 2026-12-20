@@ -901,6 +901,7 @@ voice-tool                 [en binarios-go] [goinst #26] Converts text to MP3 us
 art-monitor                [en GitHub] [goinst #28] Monitors local and remote Linux and macOS hosts from a Go CLI. A macOS app is also available.
 diskflow                    [en GitHub] [goinst #29] Builds the Disk Flow Wails desktop app for benchmarking disk speed, IOPS and latency.
 webid                      [en binarios-go] [goinst #30] Shows a site's server, framework, CDN, HTTP headers, cookies and TLS certificate.
+portmon                    [en binarios-go] [goinst #31] Tracks TCP/UDP changes across Linux reboots with UTC timestamps, locally or over SSH.
 
 ###-Descontinuados
 gobuilder           Crea la estructura en main.go de un script, para go
