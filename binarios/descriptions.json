@@ -2424,12 +2424,17 @@
     },
     "portmon": {
         "name": "portmon",
-        "short_desc": "[en binarios-go] [goinst #31] Tracks TCP/UDP changes across Linux reboots with UTC timestamps, locally or over SSH.",
+        "short_desc": "[en binarios-go] [goinst #31] Checks remote TCP ports without login and tracks Linux TCP and UDP sockets locally or over SSH.",
         "detailed_desc": [
-            "Records listening TCP and unconnected UDP sockets on Linux with the bind address, the boot ID and the time since boot. SSH failures preserve the last successful inventory.",
-            "Run portmon local -e 1s for startup timing, portmon local -o for one snapshot or portmon ips.txt -u admin -t 60 for hourly checks. The default interval is 30 minutes.",
-            "Remote monitoring requires SSH key authentication and a verified entry for each IP in known_hosts.",
-            "Writes changes to <name>_scan.log and keeps state in <name>_scan.json. Run portmon -h for help or portmon -s for the optional startup unit."
+            "Checks selected TCP ports without signing in. Accepts an IP address or extracts IPv4 and IPv6 addresses from text files.",
+            "Use -l to list unique targets without connecting or writing logs. Use -c to select TCP ports.",
+            "",
+            "Local and SSH inventories track all Linux TCP listeners and unconnected UDP sockets across reboots.",
+            "SSH verifies host keys against known_hosts and supports an SSH agent, a private key or a password prompt (-w).",
+            "",
+            "Checks run every 30 minutes by default. Use -t for minutes, -e for intervals such as 1s or 500ms, or -o for a single check.",
+            "Logs events in UTC and saves JSON state in the current directory or the directory selected with -d.",
+            "Use -s to print a systemd unit for local checks every second."
         ]
     },
     "ezuri": {
