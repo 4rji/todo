@@ -807,7 +807,7 @@ deploy              * -Despliega una máquina vulnerable en Dockerlabs desde una
 
 
 ###------ Github 
-ghcom               hace comandos de cli de github y gh
+ghcom               Menú Git para subir commits pendientes, consultar estado, hacer pull y agregar commits a origin/main sin borrar archivos
 netstat-cargo-jsonm netstat en formato json para mac
 netstat-cargo-json  netstat en formato json
 netstat-cargom      netstat en formato normal cargo para mac

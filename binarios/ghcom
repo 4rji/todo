@@ -11,20 +11,64 @@ CYAN="\033[0;36m"
 NC="\033[0m"
 
 run_cmd() {
-  echo -e "\n${CYAN}>> $*${NC}"
+  local label=$1 code
+  shift
+  echo -e "\n${CYAN}>> ${label}${NC}"
   "$@"
   code=$?
   echo
   if [ $code -eq 0 ]; then
     echo -e "${GREEN}OK${NC}"
   else
-    echo -e "${RED}Failed with code: $code${NC}"
+    echo -e "${RED}Error (código $code)${NC}"
   fi
   echo
 }
 
+# Usar la última referencia local evita abrir una conexión SSH solo para comprobar.
+push_pending() {
+  local target=$1 mode=$2 counts behind ahead deletions
+  if ! git rev-parse -q --verify HEAD >/dev/null; then
+    echo "Todavía no hay commits para subir."
+    return 0
+  fi
+  if [[ $mode == main ]] && ! git show-ref --verify --quiet "$target"; then
+    echo "Falta la referencia local de origin/main. Ejecutá git fetch origin main para poder comparar."
+    return 1
+  fi
+
+  counts=$(git rev-list --left-right --count "$target...HEAD") || return $?
+  read -r behind ahead <<< "$counts"
+  if (( ahead == 0 )); then
+    echo "No hay commits pendientes para ${target#refs/remotes/}. Se omite el push."
+    return 0
+  fi
+  if (( behind > 0 )); then
+    echo "Hay commits de ${target#refs/remotes/} por integrar ($behind). Hacé merge o rebase antes de subir."
+    return 1
+  fi
+
+  if [[ $mode == main ]]; then
+    # Revisar todo el repositorio, incluso si ghcom se abrió en una subcarpeta.
+    deletions=$(git diff --name-status --no-renames --diff-filter=D --no-relative \
+      --ignore-submodules=none "$target" HEAD --) || return $?
+    if [[ -n $deletions ]]; then
+      echo "Se canceló el push para evitar borrar archivos de origin/main."
+      printf '%s\n' "$deletions"
+      return 1
+    fi
+    git push origin HEAD:refs/heads/main
+  else
+    git push
+  fi
+}
+
 commit_and_push() {
-  local diff_status=0
+  local diff_status=0 committed=0 target
+  if ! git diff --quiet --no-relative --diff-filter=U --; then
+    echo "Resolvé los conflictos y marcá los archivos con git add antes de continuar."
+    return 1
+  fi
   git add . || return $?
   git diff --cached --quiet --ignore-submodules=none -- || diff_status=$?
   if (( diff_status > 1 )); then
@@ -32,75 +76,58 @@ commit_and_push() {
   fi
   if (( diff_status == 1 )) || git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     git commit -m "$commit_msg" || return $?
-  else
-    echo "No staged changes. Pushing existing commits."
+    committed=1
   fi
-  git push
+  if target=$(git rev-parse -q --verify --symbolic-full-name '@{push}' 2>/dev/null); then
+    push_pending "$target" current
+  elif (( committed )); then
+    git push
+  else
+    echo "Sin cambios y sin referencia local del destino. Se omite el push."
+  fi
 }
 
 show_menu() {
+  local branch pending
+  branch=$(git branch --show-current)
   echo -e "${YELLOW}=============================="
   echo "        GIT QUICK MENU"
   echo -e "==============================${NC}"
   echo "Repo: $(basename "$(pwd)")"
-  echo "Path: $(pwd)"
+  echo "Ruta: $(pwd)"
+  echo "Rama: ${branch:-HEAD separado}"
+  if pending=$(git rev-list --count refs/remotes/origin/main..HEAD 2>/dev/null); then
+    echo "Commits pendientes para origin/main según Git local: $pending"
+  fi
   echo
-  echo -e "${CYAN}1)${NC} Stage changes, commit if needed, then push"
+  echo -e "${CYAN}1)${NC} Preparar cambios, crear commit si hace falta y subir la rama actual"
   echo -e "${CYAN}2)${NC} git status"
-  echo -e "${CYAN}3)${NC} git fetch && git pull"
-  echo -e "${CYAN}4)${NC} git fetch && git pull --rebase"
-  echo -e "${CYAN}q)${NC} Exit"
+  echo -e "${CYAN}3)${NC} git pull"
+  echo -e "${CYAN}4)${NC} git pull --rebase"
+  echo -e "${CYAN}5)${NC} Agregar a main sin borrar (solo commits existentes → origin/main)"
+  echo -e "${CYAN}q)${NC} Salir"
   echo
-  echo -e "Commit message fixed: ${GREEN}${commit_msg}${NC}"
-  echo -e "Select with one key. No Enter needed."
+  echo -e "Mensaje de commit: ${GREEN}${commit_msg}${NC}"
+  echo "Elegí una tecla sin pulsar Enter."
 }
 
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo -e "${RED}Not a git repo${NC}"; exit 1; }
+if [[ $(git rev-parse --is-inside-work-tree 2>/dev/null) != true ]]; then
+  echo -e "${RED}Fuera de un directorio de trabajo de Git${NC}"
+  exit 1
+fi
 
 while true; do
   show_menu
-  read -rsn1 opt
+  read -rsn1 opt || break
   echo
 
   case "$opt" in
-    1)
-      echo -e "\n${CYAN}Running commit flow...${NC}"
-      commit_and_push
-      code=$?
-      echo
-      if [ $code -eq 0 ]; then
-        echo -e "${GREEN}OK${NC}"
-      else
-        echo -e "${RED}Failed with code: $code${NC}"
-      fi
-      echo
-      ;;
-    2) run_cmd git status ;;
-    3)
-      echo -e "\n${CYAN}Running fetch + pull...${NC}"
-      git fetch && git pull
-      code=$?
-      echo
-      if [ $code -eq 0 ]; then
-        echo -e "${GREEN}OK${NC}"
-      else
-        echo -e "${RED}Failed with code: $code${NC}"
-      fi
-      echo
-      ;;
-    4)
-      echo -e "\n${CYAN}Running fetch + pull (rebase)...${NC}"
-      git fetch && git pull --rebase
-      code=$?
-      echo
-      if [ $code -eq 0 ]; then
-        echo -e "${GREEN}OK${NC}"
-      else
-        echo -e "${RED}Failed with code: $code${NC}"
-      fi
-      echo
-      ;;
-    q|Q) echo -e "${YELLOW}Bye${NC}"; exit 0 ;;
-    *) echo -e "${RED}Invalid${NC}"; echo ;;
+    1) run_cmd "Commit y push" commit_and_push ;;
+    2) run_cmd "git status" git status ;;
+    3) run_cmd "git pull" git pull ;;
+    4) run_cmd "git pull --rebase" git pull --rebase ;;
+    5) run_cmd "Agregar a main sin borrar" push_pending refs/remotes/origin/main main ;;
+    q|Q) echo -e "${YELLOW}Hasta luego${NC}"; exit 0 ;;
+    *) echo -e "${RED}Opción inválida${NC}"; echo ;;
   esac
 done
