@@ -329,7 +329,9 @@ export GO111MODULE=on
 mkdir -p "$GOBIN"
 build_tool
 
-if [[ ! -x $GOBIN/$bin ]]; then
+# Check -f, not -x: with /tmp mounted noexec every file there fails -x, and
+# install -m 755 below sets the permissions anyway.
+if [[ ! -f $GOBIN/$bin ]]; then
     printf '%s %s\n' "$(msg 'Falta el ejecutable' 'Missing executable')" "$bin" >&2
     exit 1
 fi
