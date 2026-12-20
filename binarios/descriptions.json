@@ -2417,7 +2417,8 @@
             "Warns about signals that contradict each other, such as a Via header that does not match the Server header, an untrusted certificate, or a site that answers 200 to any path.",
             "Sends only GET requests: the page and its redirects, the favicon, port 80 and one random path. It does not log in, scan ports or guess paths.",
             "",
-            "Options: -d saves the report to a file named after the host, -only-page skips the extra requests, -color auto|always|never, -timeout and -ua."
+            "Each report is also saved to <host>.md. Run webid list.txt to scan every domain in a file, one per line; a site that does not answer gets no file.",
+            "Options: -q only saves, -no-save only shows, -only-page skips the extra requests, -color auto|always|never, -timeout and -ua."
         ]
     },
     "ezuri": {
