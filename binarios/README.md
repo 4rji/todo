@@ -264,7 +264,7 @@ sshterminal         sshx para compartir una terminal en la pagina web, remota, r
 passcheck           Verifica contrasenas en api.pwnedpasswords.com
 stiginst            Utilidad de verificacion windows por la navy
 lsync               Para syncronizar carpetas, usando archivo lua, rsync. 
-goinst              Searches Go tools by name or description with fzf and installs the selection in /opt/4rji/bin. Installs Go first on Linux or macOS if missing.
+goinst              Installs or reinstalls Go tools in /opt/4rji/bin by name, number or fzf. `goinst --reinstall-all` refreshes installed binaries, skipping scripts and symlinks. Installs Go if missing on Linux or macOS.
 goupdate            Installs the latest stable Go toolchain for the current user on Debian-based Linux.
 ipsdown             Baja una base de datos de abuseIP para ips maliciosas
 remotehealthinst    Instala el remotehealth como systectl servicio
@@ -896,7 +896,7 @@ liveserver-html-hotreload  [en binarios-go] [goinst #18] Opens an HTML file in C
 nmapx                      [en binarios-go] [goinst #19] Runs Nmap scans from a terminal UI and generates an HTML report for a CIDR or host.
 sandfly-processdecloak     [en binarios-go] [goinst #21] Detects Linux process IDs hidden by kernel rootkits.
 sshendless                 [en binarios-go] [goinst #23] Runs an SSH tarpit that keeps bots connected with a slow, endless banner.
-virus_total                [en binarios-go] [goinst #25] Checks IP reputation in VirusTotal using curl and VT_API_KEY.
+virus_total                [en binarios-go] [goinst #25] Checks IP reputation in VirusTotal using VT_API_KEY. Supports `-mode curl`.
 voice-tool                 [en binarios-go] [goinst #26] Converts text to MP3 using OpenAI voices and embedded voice profiles.
 art-monitor                [en GitHub] [goinst #28] Monitors local and remote Linux and macOS hosts from a Go CLI. A macOS app is also available.
 diskflow                    [en GitHub] [goinst #29] Builds the Disk Flow Wails desktop app for benchmarking disk speed, IOPS and latency.

@@ -2,6 +2,8 @@
 set -euo pipefail
 
 language=es
+dest=/opt/4rji/bin
+diskflow_project=$HOME/github/DiskFlow
 bins=()
 descriptions_es=()
 descriptions_en=()
@@ -36,7 +38,7 @@ add_tool sandfly-processdecloak 'Detecta procesos ocultos por rootkits del kerne
 add_tool snifferip 'Captura ICMP con un socket raw y muestra protocolo, IP de origen y destino.' 'Capture ICMP with a raw socket and display the protocol and source and destination IPs.'
 add_tool sshendless 'Retiene bots SSH enviando un banner sin fin.' 'Keep SSH bots connected by sending an endless banner.'
 add_tool tun2socks 'Conecta una interfaz TUN a un proxy SOCKS o HTTP.' 'Route a TUN interface through a SOCKS or HTTP proxy.'
-add_tool virus_total 'Consulta la reputación de IP en VirusTotal con curl y VT_API_KEY.' 'Check IP reputation on VirusTotal using curl and VT_API_KEY.'
+add_tool virus_total 'Consulta la reputación de IP en VirusTotal con VT_API_KEY y curl opcional.' 'Check IP reputation on VirusTotal using VT_API_KEY and optional curl.'
 add_tool voice-tool 'Convierte texto a MP3 con voces de OpenAI y perfiles integrados.' 'Convert text to MP3 using OpenAI voices and embedded profiles.'
 add_tool zeektest 'Consulta eventos DNS de Zeek en Elasticsearch y muestra sus campos clave.' 'Query Zeek DNS events in Elasticsearch and display key fields.'
 add_tool art-monitor 'linux-art-monitor: muestra recursos de equipos Linux y macOS en local o por SSH.' 'linux-art-monitor: show resource usage on local or remote Linux and macOS hosts over SSH.'
@@ -152,9 +154,19 @@ persist_go_path() {
         "source $rc"
 }
 
+is_installed() {
+    local path=$dest/$1 header
+    if [[ $1 == diskflow && -x $diskflow_project/rebuild.sh ]]; then return 0; fi
+    # Some catalog names also ship as shell or Python scripts. Leave those
+    # and user-managed symlinks out of bulk reinstalls.
+    [[ -f $path && -x $path && ! -L $path ]] || return 1
+    LC_ALL=C IFS= read -r -n 2 header < "$path" && [[ $header != '#!' ]]
+}
+
 menu_rows() {
-    local i name name_width=0
+    local i name name_width=0 label description
     local -a descriptions
+    label=$(msg '[reinstalar]' '[reinstall]')
     if [[ $language == es ]]; then
         descriptions=("${descriptions_es[@]}")
     else
@@ -164,7 +176,10 @@ menu_rows() {
         if (( ${#name} > name_width )); then name_width=${#name}; fi
     done
     for i in "${!bins[@]}"; do
-        printf '%2d) \033[1;33m%-*s\033[0m  %s\n' "$((i + 1))" "$name_width" "${bins[i]}" "${descriptions[i]}"
+        name=${bins[i]}
+        description=${descriptions[i]}
+        if is_installed "$name"; then description="$label $description"; fi
+        printf '%2d) \033[1;33m%-*s\033[0m  %s\n' "$((i + 1))" "$name_width" "$name" "$description"
     done
 }
 
@@ -174,7 +189,7 @@ choose_with_fzf() {
         # Give word boundaries equal weight, then favor matches earlier in the row (the name).
         if result=$(menu_rows | fzf --ansi --scheme=history --tiebreak=begin --no-hscroll --no-multi --layout=reverse --query="$query" \
             --prompt="$(msg 'Buscar' 'Search') > " --print-query --expect=ctrl-l \
-            --header="$(msg 'Enter: instalar | Ctrl+L: inglés | Esc: salir' 'Enter: install | Ctrl+L: Spanish | Esc: quit')"); then
+            --header="$(msg 'Enter: instalar o reinstalar | Ctrl+L: inglés | Esc: salir' 'Enter: install or reinstall | Ctrl+L: Spanish | Esc: quit')"); then
             query=${result%%$'\n'*}
             result=${result#*$'\n'}
             key=${result%%$'\n'*}
@@ -194,6 +209,18 @@ choose_with_fzf() {
             esac
         fi
     done
+}
+
+show_help() {
+    local yellow='' reset=''
+    if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+        yellow=$'\033[1;33m'
+        reset=$'\033[0m'
+    fi
+    printf -- '- %s%-22s%s — %s\n' \
+        "$yellow" 'goinst'                 "$reset" 'Install or reinstall a tool from the menu.' \
+        "$yellow" 'goinst portmon'         "$reset" 'Reinstall a tool by name.' \
+        "$yellow" 'goinst --reinstall-all' "$reset" 'Reinstall all installed binaries.'
 }
 
 show_menu() {
@@ -245,6 +272,38 @@ choose_tool() {
     idx=$((choice - 1))
 }
 
+select_by_name_or_number() {
+    local i
+    for i in "${!bins[@]}"; do
+        if [[ $1 == "${bins[i]}" || $1 == "$((i + 1))" ]]; then
+            idx=$i
+            return
+        fi
+    done
+    printf '%s %s\n' "$(msg 'Herramienta desconocida:' 'Unknown tool:')" "$1" >&2
+    exit 1
+}
+
+reinstall_all() {
+    local name status done_count=0 failed=''
+    for name in "${bins[@]}"; do
+        is_installed "$name" || continue
+        # Each installer has its own working directory, traps and exit status.
+        if "$BASH" "$0" "$name"; then
+            done_count=$((done_count + 1))
+        else
+            status=$?
+            if (( status == 130 || status == 143 )); then return "$status"; fi
+            failed+=" $name"
+        fi
+    done
+    printf '\n%s %d\n' "$(msg 'Reinstalaciones completadas' 'Completed reinstalls')" "$done_count"
+    if [[ -n $failed ]]; then
+        printf '%s%s\n' "$(msg 'Fallaron' 'Failed')" "$failed" >&2
+        return 1
+    fi
+}
+
 # Fetch just the selected project, including forks with upstream module names.
 checkout_source() {
     local repo=$1 directory=$2 ref=$3
@@ -267,19 +326,16 @@ build_tool() {
         backd|chismes) repo=$bin; directory=.; ref=HEAD ;;
         art-monitor)
             repo=linux-art-monitor; directory=.; ref=HEAD
-            if [[ -e $HOME/github/$repo/.git ]]; then
+            if [[ $reinstall == 0 && -e $HOME/github/$repo/.git ]]; then
                 source_url="$HOME/github/$repo"
             fi ;;
         trafico|traficoS) directory=trafico; target="./cmd/$bin" ;;
         nmapx) directory=nmap ;;
         ssh_fzf|grubprotect|zeektest) target="$bin.go" ;;
         snifferip) target=icmp.go ;;
-        virus_total)
-            # Last revision before the requested curl client was removed from main.
-            ref=321f50d3be1576790a03d9c8c424bb63125fbcd2
-            target=main3.go ;;
     esac
-    if [[ $bin == portmon && -f $HOME/Documents/GitHub/binarios-go/portmon/go.mod ]]; then
+    # Reinstall from upstream even if a local checkout is behind.
+    if [[ $reinstall == 0 && $bin == portmon && -f $HOME/Documents/GitHub/binarios-go/portmon/go.mod ]]; then
         cd "$HOME/Documents/GitHub/binarios-go/portmon"
     else
         checkout_source "$repo" "$directory" "$ref" "$source_url"
@@ -301,7 +357,16 @@ build_tool() {
     fi
 }
 
-if [[ -t 0 ]] && command -v fzf >/dev/null; then
+if (( $# > 1 )) || [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    show_help
+    if (( $# > 1 )); then exit 1; fi
+    exit 0
+elif [[ ${1:-} == --reinstall-all ]]; then
+    reinstall_all
+    exit 0
+elif (( $# == 1 )); then
+    select_by_name_or_number "$1"
+elif [[ -t 0 ]] && command -v fzf >/dev/null; then
     choose_with_fzf
 else
     choose_tool
@@ -314,15 +379,22 @@ case $bin in
             exit 1
         fi ;;
 esac
-printf '\n%s %s\n' "$(msg 'Instalando' 'Installing')" "$bin"
+reinstall=0
+if is_installed "$bin"; then
+    reinstall=1
+    printf '\n%s %s\n' "$(msg 'Reinstalando' 'Reinstalling')" "$bin"
+else
+    printf '\n%s %s\n' "$(msg 'Instalando' 'Installing')" "$bin"
+fi
 ensure_go
 if [[ $bin == diskflow ]]; then
-    project="$HOME/github/DiskFlow"
-    if [[ ! -d $project ]]; then
+    if [[ ! -d $diskflow_project ]]; then
         mkdir -p "$HOME/github"
-        git clone --depth=1 https://github.com/4rji/DiskFlow.git "$project"
+        git clone --depth=1 https://github.com/4rji/DiskFlow.git "$diskflow_project"
+    elif [[ -e $diskflow_project/.git ]]; then
+        git -C "$diskflow_project" pull --ff-only
     fi
-    cd "$project"
+    cd "$diskflow_project"
     exec ./rebuild.sh
 fi
 
@@ -343,7 +415,6 @@ if [[ ! -f $GOBIN/$bin ]]; then
     exit 1
 fi
 
-dest=/opt/4rji/bin
 as_root mkdir -p "$dest"
 if [[ $bin == honeypot ]]; then
     examples=/opt/4rji/share/honeypot/examples
@@ -352,7 +423,15 @@ if [[ $bin == honeypot ]]; then
     as_root install -m 644 configurations/services/*.yaml "$examples/services/"
 fi
 as_root install -m 755 "$GOBIN/"* "$dest/"
-printf '%s %s/%s\n' "$(msg 'Instalado en' 'Installed to')" "$dest" "$bin"
+if (( reinstall )); then
+    printf '%s %s/%s\n' "$(msg 'Reinstalado en' 'Reinstalled to')" "$dest" "$bin"
+else
+    printf '%s %s/%s\n' "$(msg 'Instalado en' 'Installed to')" "$dest" "$bin"
+fi
+if active=$(type -P "$bin") && [[ ! $active -ef $dest/$bin ]]; then
+    printf '%s %s. %s %s/%s\n' "$(msg 'Tu PATH da prioridad a' 'Your PATH prefers')" "$active" \
+        "$(msg 'Para usar esta versión ejecuta' 'To use this version run')" "$dest" "$bin" >&2
+fi
 
 case $bin in
     honeypot)
