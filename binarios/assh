@@ -1,0 +1,845 @@
+#!/usr/bin/env bash
+# assh - ssh without host key checks that shows what was negotiated in the
+# SSH handshake as colored tables.
+#
+# Runs the equivalent of:
+#   ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no [args]
+# and, right after the key exchange (before the password prompt), prints:
+#   - versions/banners, host key and fingerprint, strict KEX (Terrapin)
+#   - negotiated KEX, host key algorithm, ciphers, MACs and compression,
+#     each with a security rating
+#   - with --all/--scan: the full client vs server KEXINIT proposals
+# After the session it prints the auth method used and the traffic totals.
+#
+# How it works: ssh runs with -vv -E <log> so the debug output goes to a RAM
+# file instead of the terminal, and KnownHostsCommand calls this same script
+# right after the key exchange to read that log and print the tables.
+# OpenSSH < 8.5 has no KnownHostsCommand: the tables print after the session.
+
+set -o pipefail
+
+US=$'\x1f'   # cell separator
+SEP=$'\x1e'  # separator row marker
+
+SCAN=0
+SHOW_ALL=0
+USE_COLOR=auto
+SAVE_LOG=""
+COLS=100
+
+usage() {
+    cat <<'EOF'
+assh - ssh without host key checks that shows the negotiated SSH algorithms
+
+Usage:
+  assh [assh options] [ssh options] [user@]host [command]
+
+Runs:
+  ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no ...
+and right after the key exchange, before you log in, prints a table with
+what the handshake negotiated: key exchange, host key, ciphers, MACs,
+compression, banners, host key fingerprint and strict KEX (Terrapin).
+
+assh options (anywhere before the remote command):
+  --scan        Handshake only, no login. Shows the full client vs server
+                proposals, the auth methods and the server-sig-algs.
+  --all         Also show the full client vs server proposal table.
+  --log FILE    Save the raw ssh -vv debug log to FILE.
+  --no-color    Disable colors (NO_COLOR is honored too).
+  -h, --help    Show this help.
+
+Any other option is passed to ssh unchanged (-p, -i, -J, -o, -L ...).
+Multiplexing is disabled (ControlPath=none) so every run does a real handshake.
+ssh messages (errors, warnings) are shown after the session ends.
+
+Examples:
+  assh root@10.10.10.5
+  assh -p 2222 kali@192.168.1.20 --all
+  assh --scan 10.10.10.5
+  assh user@host uname -a
+EOF
+}
+
+# ---------------------------------------------------------------- output setup
+
+setup_colors() {
+    if [[ $USE_COLOR == 1 ]]; then
+        C_N=$'\e[0m'    C_B=$'\e[1m'    C_D=$'\e[2m'
+        C_R=$'\e[31m'   C_G=$'\e[32m'   C_Y=$'\e[33m'
+        C_M=$'\e[35m'   C_C=$'\e[36m'
+        C_BR=$'\e[1;31m' C_BG=$'\e[1;32m' C_BY=$'\e[1;33m' C_BC=$'\e[1;36m'
+    else
+        C_N="" C_B="" C_D="" C_R="" C_G="" C_Y="" C_M="" C_C=""
+        C_BR="" C_BG="" C_BY="" C_BC=""
+    fi
+}
+
+setup_charset() {
+    local t="─"
+    if (( ${#t} == 1 )); then    # UTF-8 locale: box drawing
+        B_H="─" B_V="│" B_TL="┌" B_TR="┐" B_BL="└" B_BR="┘"
+        B_TM="┬" B_BM="┴" B_ML="├" B_MR="┤" B_MM="┼"
+        G_OK="✔" G_STAR="★" G_TO="→" G_BAR="▌" G_RUN="▶"
+    else
+        B_H="-" B_V="|" B_TL="+" B_TR="+" B_BL="+" B_BR="+"
+        B_TM="+" B_BM="+" B_ML="+" B_MR="+" B_MM="+"
+        G_OK="x" G_STAR="*" G_TO="->" G_BAR="#" G_RUN=">"
+    fi
+}
+
+# ---------------------------------------------------------------- table engine
+# t_new "Title" "Header 1" "Header 2" ...
+# t_add "<color>" "text" "<color>" "text" ...   (one color/text pair per cell)
+# t_sep                                          (separator line)
+# t_print
+
+t_new() { T_TITLE=$1; shift; T_HDR=("$@"); T_ROW=(); T_CLR=(); }
+
+t_add() {
+    local cells="" clrs="" n=0
+    while (( $# >= 2 )); do
+        if (( n++ )); then cells+=$US; clrs+=$US; fi
+        clrs+=$1; cells+=$2
+        shift 2
+    done
+    T_ROW+=("$cells"); T_CLR+=("$clrs")
+}
+
+t_sep() { T_ROW+=("$SEP"); T_CLR+=(""); }
+
+# Wrap text to a width, breaking after commas, spaces or "-", or before "@".
+# Lines that start with a 2-char marker ("  " or "★ ") keep it as indent.
+wrap_text() {
+    local text=$1 w=$2 line="" tok ind=""
+    WRAPPED=()
+    if (( ${#text} <= w )); then WRAPPED=("$text"); return; fi
+    [[ $text == "  "* || $text == "$G_STAR "* ]] && ind="  "
+    while [[ -n $text ]]; do
+        if [[ $text =~ ^(@?[^,@\ -]*[-,\ ]?)(.*)$ ]]; then
+            tok=${BASH_REMATCH[1]}; text=${BASH_REMATCH[2]}
+        else
+            tok=$text; text=""
+        fi
+        if (( ${#line} > ${#ind} )) && (( ${#line} + ${#tok} > w )); then
+            WRAPPED+=("$line"); line=$ind; tok=${tok# }
+        fi
+        while (( ${#line} + ${#tok} > w )); do
+            WRAPPED+=("$line${tok:0:w-${#line}}"); tok=${tok:w-${#line}}; line=$ind
+        done
+        line+=$tok
+    done
+    [[ -n ${line// /} ]] && WRAPPED+=("$line")
+    (( ${#WRAPPED[@]} )) || WRAPPED=("")
+}
+
+t_hline() {
+    local out=$1 i s
+    for (( i = 0; i < NC; i++ )); do
+        printf -v s '%*s' "$(( W[i] + 2 ))" ''
+        out+=${s// /$B_H}
+        (( i < NC - 1 )) && out+=$2
+    done
+    printf '%s%s%s%s\n' "$C_D" "$out" "$3" "$C_N"
+}
+
+t_cell() {  # text width color
+    local pad=$(( $2 - ${#1} )) c
+    (( pad < 0 )) && pad=0
+    printf -v c '%s%s%s %s%s%s%*s ' "$C_D" "$B_V" "$C_N" "$3" "$1" "$C_N" "$pad" ''
+    LINE+=$c
+}
+
+# Longest piece of a cell that wrap_text cannot break (plus marker indent)
+tok_max() {
+    local text=$1 tok
+    TM=0
+    [[ $text == "  "* || $text == "$G_STAR "* ]] && { TM=2; text=${text:2}; }
+    local base=$TM
+    while [[ -n $text ]]; do
+        [[ $text =~ ^(@?[^,@\ -]*[-,\ ]?)(.*)$ ]] || break
+        tok=${BASH_REMATCH[1]}; text=${BASH_REMATCH[2]}
+        tok=${tok% }
+        (( base + ${#tok} > TM )) && TM=$(( base + ${#tok} ))
+        [[ -z $tok ]] && break
+    done
+}
+
+t_print() {
+    local i r l nl total over best row
+    local -a cells clrs M CW CN
+    NC=${#T_HDR[@]}
+    W=()
+    for (( i = 0; i < NC; i++ )); do W[i]=${#T_HDR[i]}; M[i]=${#T_HDR[i]}; done
+    for (( r = 0; r < ${#T_ROW[@]}; r++ )); do
+        row=${T_ROW[r]}
+        [[ $row == "$SEP" ]] && continue
+        IFS=$US read -r -a cells <<< "$row"
+        for (( i = 0; i < NC; i++ )); do
+            l=${cells[i]}
+            (( ${#l} > W[i] )) && W[i]=${#l}
+            tok_max "$l"
+            (( TM > M[i] )) && M[i]=$TM
+        done
+    done
+    # Fit the terminal: shrink the widest column that can still wrap cleanly,
+    # and only split words when nothing else is left.
+    total=1
+    for (( i = 0; i < NC; i++ )); do total=$(( total + W[i] + 3 )); done
+    over=$(( total - COLS ))
+    while (( over > 0 )); do
+        best=-1
+        for (( i = 0; i < NC; i++ )); do
+            (( W[i] > M[i] )) && { (( best < 0 || W[i] > W[best] )) && best=$i; }
+        done
+        if (( best < 0 )); then
+            for (( i = 0; i < NC; i++ )); do
+                (( W[i] > 8 )) && { (( best < 0 || W[i] > W[best] )) && best=$i; }
+            done
+            (( best < 0 )) && break
+        fi
+        W[best]=$(( W[best] - 1 )); over=$(( over - 1 ))
+    done
+
+    printf '\n%s%s %s%s\n' "$C_BC" "$G_BAR" "$T_TITLE" "$C_N"
+    t_hline "$B_TL" "$B_TM" "$B_TR"
+    LINE=""
+    for (( i = 0; i < NC; i++ )); do t_cell "${T_HDR[i]:0:W[i]}" "${W[i]}" "$C_B"; done
+    printf '%s%s%s%s\n' "$LINE" "$C_D" "$B_V" "$C_N"
+    t_hline "$B_ML" "$B_MM" "$B_MR"
+
+    local GS=$'\x1d'
+    local -a piece
+    for (( r = 0; r < ${#T_ROW[@]}; r++ )); do
+        row=${T_ROW[r]}
+        if [[ $row == "$SEP" ]]; then t_hline "$B_ML" "$B_MM" "$B_MR"; continue; fi
+        IFS=$US read -r -a cells <<< "$row"
+        IFS=$US read -r -a clrs <<< "${T_CLR[r]}"
+        nl=1
+        for (( i = 0; i < NC; i++ )); do
+            wrap_text "${cells[i]}" "${W[i]}"
+            CN[i]=${#WRAPPED[@]}
+            (( CN[i] > nl )) && nl=${CN[i]}
+            CW[i]=""
+            for (( l = 0; l < CN[i]; l++ )); do CW[i]+=${WRAPPED[l]}$GS; done
+        done
+        for (( l = 0; l < nl; l++ )); do
+            LINE=""
+            for (( i = 0; i < NC; i++ )); do
+                IFS=$GS read -r -a piece <<< "${CW[i]}"
+                t_cell "${piece[l]}" "${W[i]}" "${clrs[i]}"
+            done
+            printf '%s%s%s%s\n' "$LINE" "$C_D" "$B_V" "$C_N"
+        done
+    done
+    t_hline "$B_BL" "$B_BM" "$B_BR"
+}
+
+# ---------------------------------------------------------------- log parsing
+
+# Reads ssh -vv output and prints "key<TAB>value" lines.
+# Proposal keys: cl_<cat> / sv_<cat>  (client / server KEXINIT lists)
+# Negotiated:    neg_<cat>
+# cat = kex hk enc_cs enc_sc mac_cs mac_sc comp_cs comp_sc
+AWK_PARSER='
+function set1(k, v) { if (!(k in V)) V[k] = v }
+function after(s, p) { return substr(s, length(p) + 1) }
+{
+    sub(/\r$/, ""); gsub(/[[:cntrl:]]/, ""); line = $0
+}
+line ~ /^debug2: local client KEXINIT proposal/ { if (!pdone) sec = "cl"; next }
+line ~ /^debug2: peer server KEXINIT proposal/  { if (!pdone) sec = "sv"; next }
+line ~ /^debug2: (KEX algorithms|host key algorithms|ciphers ctos|ciphers stoc|MACs ctos|MACs stoc|compression ctos|compression stoc): / {
+    if (pdone) next
+    rest = substr(line, 9); q = index(rest, ": ")
+    name = substr(rest, 1, q - 1); val = substr(rest, q + 2); sub(/ +$/, "", val)
+    key = (name == "KEX algorithms") ? "kex" : (name == "host key algorithms") ? "hk" : \
+          (name == "ciphers ctos") ? "enc_cs" : (name == "ciphers stoc") ? "enc_sc" : \
+          (name == "MACs ctos") ? "mac_cs" : (name == "MACs stoc") ? "mac_sc" : \
+          (name == "compression ctos") ? "comp_cs" : "comp_sc"
+    if (key == "kex" && sec == "") sec = (nblk == 0) ? "cl" : "sv"
+    if (sec != "") set1(sec "_" key, val)
+    if (key == "comp_sc") { nblk++; if (sec == "sv") pdone = 1; sec = "" }
+    next
+}
+index(line, "debug1: kex: algorithm: ") == 1          { set1("neg_kex", after(line, "debug1: kex: algorithm: ")); next }
+index(line, "debug1: kex: host key algorithm: ") == 1 { set1("neg_hk", after(line, "debug1: kex: host key algorithm: ")); next }
+line ~ /^debug1: kex: (client->server|server->client) / {
+    dir = (line ~ /client->server/) ? "cs" : "sc"
+    rest = line; sub(/^debug1: kex: [a-z]+->[a-z]+ /, "", rest)
+    if (rest ~ /^cipher: /) {
+        enc = rest;  sub(/^cipher: /, "", enc); sub(/ MAC: .*/, "", enc)
+        mac = rest;  sub(/.* MAC: /, "", mac);  sub(/ compression: .*/, "", mac)
+        comp = rest; sub(/.* compression: /, "", comp)
+    } else { split(rest, a, " "); enc = a[1]; mac = a[2]; comp = a[3] }
+    set1("neg_enc_" dir, enc); set1("neg_mac_" dir, mac); set1("neg_comp_" dir, comp)
+    next
+}
+line ~ /^debug1: Server host (key|certificate): / {
+    rest = line; sub(/^debug1: Server host (key|certificate): /, "", rest)
+    split(rest, a, " "); f = a[2]; sub(/,$/, "", f)
+    set1("hk_type", a[1]); set1("hk_fp", f); next
+}
+index(line, "debug1: Connecting to ") == 1 {
+    rest = after(line, "debug1: Connecting to ")
+    p = index(rest, " ["); q = index(rest, "] port ")
+    if (p && q) {
+        V["host"] = substr(rest, 1, p - 1); V["ip"] = substr(rest, p + 2, q - p - 2)
+        pt = substr(rest, q + 7); sub(/\.$/, "", pt); V["port"] = pt
+    }
+    next
+}
+index(line, "debug1: Local version string ") == 1 { set1("lver", after(line, "debug1: Local version string ")); next }
+index(line, "debug1: Remote protocol version ") == 1 {
+    rest = after(line, "debug1: Remote protocol version ")
+    p = index(rest, ", remote software version ")
+    if (p) { set1("rproto", substr(rest, 1, p - 1)); set1("rsw", substr(rest, p + 26)) }
+    next
+}
+index(line, "debug1: Authenticating to ") == 1 {
+    v = line; sub(/.* as \047/, "", v); sub(/\047$/, "", v); set1("user", v); next
+}
+index(line, "server-sig-algs=<") {
+    v = substr(line, index(line, "server-sig-algs=<") + 17); sub(/>.*$/, "", v); set1("sigalgs", v); next
+}
+index(line, "debug1: Authentications that can continue: ") == 1 {
+    set1("authm", after(line, "debug1: Authentications that can continue: ")); next
+}
+index(line, "debug1: Server accepts key: ") == 1 {
+    split(after(line, "debug1: Server accepts key: "), a, " "); set1("authkey", a[1] " (" a[2] ")"); next
+}
+line ~ /^Authenticated to .* using "/ { v = line; sub(/.* using "/, "", v); sub(/"\.?$/, "", v); set1("authok", v); next }
+index(line, "debug1: Authentication succeeded (") == 1 { v = line; sub(/.*\(/, "", v); sub(/\).*/, "", v); set1("authok", v); next }
+index(line, "Transferred: ") == 1       { V["xfer"] = after(line, "Transferred: "); next }
+index(line, "Bytes per second: ") == 1  { V["bps"] = after(line, "Bytes per second: "); next }
+index(line, "debug1: Exit status ") == 1 { V["exitst"] = after(line, "debug1: Exit status "); next }
+index(line, "debug1: SSH2_MSG_KEXINIT sent") == 1 { nk++; next }
+line ~ /^debug[0-9]: / || line == "" { next }
+line ~ /^Warning: Permanently added / { next }
+{ E[++ne] = line }
+END {
+    for (k in V) printf "%s\t%s\n", k, V[k]
+    for (i = 1; i <= ne; i++) printf "err\t%s\n", E[i]
+    printf "nkexinit\t%d\n", nk
+}'
+
+FIELDS="host ip port lver rproto rsw user hk_type hk_fp sigalgs authm authkey authok
+xfer bps exitst nkexinit neg_kex neg_hk neg_enc_cs neg_enc_sc neg_mac_cs neg_mac_sc
+neg_comp_cs neg_comp_sc cl_kex cl_hk cl_enc_cs cl_enc_sc cl_mac_cs cl_mac_sc cl_comp_cs
+cl_comp_sc sv_kex sv_hk sv_enc_cs sv_enc_sc sv_mac_cs sv_mac_sc sv_comp_cs sv_comp_sc"
+
+parse_log() {
+    local k v
+    for k in $FIELDS; do printf -v "F_$k" '%s' ""; done
+    ERRS=()
+    [[ -r $1 ]] || return 1
+    while IFS=$'\t' read -r k v; do
+        if [[ $k == err ]]; then
+            ERRS+=("$v")
+        elif [[ $k =~ ^[a-z_]+$ ]]; then
+            printf -v "F_$k" '%s' "$v"
+        fi
+    done < <(awk "$AWK_PARSER" "$1")
+}
+
+# ---------------------------------------------------------------- ratings
+
+# rate <kex|hostkey|cipher|mac|comp> <algorithm>  ->  R_TXT, R_CLR
+rate() {
+    local lvl=unknown txt=unknown
+    case $1 in
+        kex) case $2 in
+            mlkem*|sntrup*|*kyber*)           lvl=pq;   txt="post-quantum" ;;
+            curve25519-sha256*|curve448-sha512*) lvl=good; txt="strong" ;;
+            diffie-hellman-group16-sha512|diffie-hellman-group18-sha512)
+                                              lvl=good; txt="strong (4096+ DH)" ;;
+            ecdh-sha2-nistp*)                 lvl=fair; txt="ok (NIST curve)" ;;
+            diffie-hellman-group14-sha256)    lvl=fair; txt="ok (2048 DH)" ;;
+            diffie-hellman-group-exchange-sha256) lvl=fair; txt="ok (DH GEX)" ;;
+            *sha1*|diffie-hellman-group1-*)   lvl=weak; txt="weak (SHA-1)" ;;
+            ext-info-*|kex-strict-*)          lvl=info; txt="extension flag" ;;
+        esac ;;
+        hostkey) case $2 in
+            *ed25519*|*ed448*)                lvl=good; txt="strong" ;;
+            rsa-sha2-512*|rsa-sha2-256*)      lvl=good; txt="good (RSA SHA-2)" ;;
+            ecdsa-sha2-nistp*|sk-ecdsa-*)     lvl=fair; txt="ok (NIST curve)" ;;
+            ssh-rsa|ssh-rsa-cert-*)           lvl=weak; txt="weak (RSA SHA-1)" ;;
+            ssh-dss*)                         lvl=weak; txt="weak (DSA)" ;;
+        esac ;;
+        cipher) case $2 in
+            chacha20-poly1305*|aes*-gcm*)     lvl=good; txt="strong (AEAD)" ;;
+            aes*-ctr)                         lvl=good; txt="good (CTR)" ;;
+            none)                             lvl=weak; txt="NO ENCRYPTION" ;;
+            *cbc*|3des*|arcfour*|blowfish*|cast128*|rijndael*)
+                                              lvl=weak; txt="weak (legacy)" ;;
+        esac ;;
+        mac) case $2 in
+            "<implicit>")                     lvl=good; txt="built into AEAD" ;;
+            hmac-sha2-256-etm*|hmac-sha2-512-etm*|umac-128-etm*)
+                                              lvl=good; txt="strong (ETM)" ;;
+            umac-64-etm*)                     lvl=fair; txt="ok (64-bit tag)" ;;
+            hmac-sha2-256|hmac-sha2-512|umac-128@*) lvl=fair; txt="ok (non-ETM)" ;;
+            umac-64@*)                        lvl=fair; txt="ok (64-bit tag)" ;;
+            none)                             lvl=weak; txt="NO INTEGRITY" ;;
+            *sha1*|*md5*|*ripemd*|*-96*)      lvl=weak; txt="weak" ;;
+        esac ;;
+        comp) case $2 in
+            none)                             lvl=info; txt="off" ;;
+            zlib@openssh.com)                 lvl=info; txt="on after auth" ;;
+            zlib)                             lvl=fair; txt="on before auth" ;;
+        esac ;;
+    esac
+    R_TXT=$txt
+    case $lvl in
+        pq)   R_CLR=$C_BC ;;
+        good) R_CLR=$C_G ;;
+        fair) R_CLR=$C_Y ;;
+        weak) R_CLR=$C_BR ;;
+        info) R_CLR=$C_D ;;
+        *)    R_CLR=$C_M ;;
+    esac
+}
+
+cat_kind() {
+    case $1 in
+        kex) KIND=kex ;; hk) KIND=hostkey ;; enc_*) KIND=cipher ;;
+        mac_*) KIND=mac ;; comp_*) KIND=comp ;;
+    esac
+}
+
+# ---------------------------------------------------------------- negotiation
+
+CATS="kex hk enc_cs enc_sc mac_cs mac_sc comp_cs comp_sc"
+
+# First client algorithm the server also offers (client preference wins)
+first_common() {
+    local a
+    local -a list
+    FC=""
+    [[ -n $1 && -n $2 ]] || return 1
+    IFS=, read -r -a list <<< "$1"
+    for a in "${list[@]}"; do
+        case $a in ext-info-*|kex-strict-*) continue ;; esac
+        if [[ ",$2," == *",$a,"* ]]; then FC=$a; return 0; fi
+    done
+    return 1
+}
+
+# Fills N_<cat> with the negotiated value. When ssh aborted the handshake it
+# fills the missing categories from both proposals and marks the ones with no
+# algorithm in common (NOMATCH_<cat>=1, NEG_FAILED=1).
+compute_negotiated() {
+    local c v cl sv dir
+    NEG_FAILED=0
+    KEX_DONE=0
+    [[ -n $F_neg_enc_cs && -n $F_neg_enc_sc ]] && KEX_DONE=1
+    for c in $CATS; do
+        v=F_neg_$c; v=${!v}
+        printf -v "NOMATCH_$c" '%s' 0
+        if [[ -z $v ]]; then
+            cl=F_cl_$c; sv=F_sv_$c
+            if [[ -n ${!cl} && -n ${!sv} ]]; then
+                if first_common "${!cl}" "${!sv}"; then
+                    v=$FC
+                else
+                    v="NO MATCH"; printf -v "NOMATCH_$c" '%s' 1; NEG_FAILED=1
+                fi
+            fi
+        fi
+        printf -v "N_$c" '%s' "$v"
+    done
+    # AEAD ciphers carry their own integrity: the MAC list is not used
+    if (( ! KEX_DONE )); then
+        for dir in cs sc; do
+            v=N_enc_$dir
+            case ${!v} in
+                chacha20-poly1305*|aes*-gcm*)
+                    printf -v "N_mac_$dir" '%s' "<implicit>"
+                    printf -v "NOMATCH_mac_$dir" '%s' 0 ;;
+            esac
+        done
+        NEG_FAILED=0
+        for c in $CATS; do v=NOMATCH_$c; (( ${!v} )) && NEG_FAILED=1; done
+    fi
+}
+
+# Strict KEX = mitigation for Terrapin (CVE-2023-48795)
+strict_kex() {
+    S_TXT="" S_CLR=""
+    [[ -n $F_cl_kex && -n $F_sv_kex ]] || return 1
+    if [[ ",$F_cl_kex," == *,kex-strict-c-v00@openssh.com,* &&
+          ",$F_sv_kex," == *,kex-strict-s-v00@openssh.com,* ]]; then
+        S_TXT="yes (Terrapin-safe)"; S_CLR=$C_G
+    elif [[ $N_enc_cs == chacha20-poly1305* ||
+            ( $N_enc_cs == *cbc* && $N_mac_cs == *-etm@* ) ]]; then
+        S_TXT="no - vulnerable to Terrapin (CVE-2023-48795)"; S_CLR=$C_BR
+    else
+        S_TXT="no (server lacks it; not exploitable with this cipher)"; S_CLR=$C_Y
+    fi
+}
+
+# ---------------------------------------------------------------- views
+
+show_connection() {
+    local mode=$1
+    t_new "Connection" "Field" "Value"
+    if [[ -n $F_host ]]; then
+        if [[ $F_host == "$F_ip" ]]; then
+            t_add "$C_B" "Target" "" "$F_ip port $F_port"
+        else
+            t_add "$C_B" "Target" "" "$F_host [$F_ip] port $F_port"
+        fi
+    fi
+    [[ -n $F_user ]] && t_add "$C_B" "User" "" "$F_user"
+    [[ -n $F_lver ]] && t_add "$C_B" "Client banner" "$C_C" "$F_lver"
+    [[ -n $F_rsw ]]  && t_add "$C_B" "Server banner" "$C_C" "SSH-$F_rproto-$F_rsw"
+    if [[ -n $F_hk_type ]]; then
+        rate hostkey "$F_hk_type"
+        t_add "$C_B" "Host key" "$R_CLR" "$F_hk_type"
+        t_add "$C_B" "Fingerprint" "$C_M" "$F_hk_fp"
+    fi
+    strict_kex && t_add "$C_B" "Strict KEX" "$S_CLR" "$S_TXT"
+    if [[ $mode == scan ]]; then
+        if [[ -n $F_authm ]]; then
+            t_add "$C_B" "Auth methods" "$C_Y" "$F_authm"
+        fi
+        if [[ $F_authok == none ]]; then
+            t_add "$C_B" "Auth 'none'" "$C_BR" "ACCEPTED - login without any credentials"
+        fi
+        [[ -n $F_sigalgs ]] && t_add "$C_B" "Server sig algs" "" "$F_sigalgs"
+    fi
+    (( ${#T_ROW[@]} )) && t_print
+}
+
+show_negotiated() {
+    local title="Negotiated algorithms" k cs sc vcs vsc nmc nms label
+    (( KEX_DONE )) || title="Algorithms ssh would pick (handshake FAILED)"
+    [[ -n $N_kex$N_hk$N_enc_cs ]] || return 0
+    t_new "$title" "Algorithm" "Direction" "Value" "Rating"
+    neg_row() {  # label direction cat value nomatch
+        if (( $5 )); then
+            t_add "$C_B" "$1" "$C_D" "$2" "$C_BR" "NO MATCH" "$C_BR" "no algorithm in common"
+        elif [[ -z $4 ]]; then
+            t_add "$C_B" "$1" "$C_D" "$2" "$C_D" "-" "" ""
+        else
+            cat_kind "$3"; rate "$KIND" "$4"
+            t_add "$C_B" "$1" "$C_D" "$2" "$R_CLR" "$4" "$R_CLR" "$R_TXT"
+        fi
+    }
+    neg_row "Key exchange" "both" kex "$N_kex" "$NOMATCH_kex"
+    neg_row "Host key" "both" hk "$N_hk" "$NOMATCH_hk"
+    for k in enc mac comp; do
+        case $k in enc) label="Cipher" ;; mac) label="MAC" ;; comp) label="Compression" ;; esac
+        cs=N_${k}_cs; sc=N_${k}_sc; vcs=${!cs}; vsc=${!sc}
+        nmc=NOMATCH_${k}_cs; nms=NOMATCH_${k}_sc; nmc=${!nmc}; nms=${!nms}
+        if [[ $vcs == "$vsc" && $nmc == "$nms" ]]; then
+            neg_row "$label" "both" "${k}_cs" "$vcs" "$nmc"
+        else
+            neg_row "$label" "client $G_TO server" "${k}_cs" "$vcs" "$nmc"
+            neg_row "$label" "server $G_TO client" "${k}_sc" "$vsc" "$nms"
+        fi
+    done
+    t_print
+}
+
+# One table: every algorithm either side offered, in client preference order
+show_proposals() {
+    local c cl sv clv svv ch label base a first seen cm sm cmc smc mark aclr
+    local -a list
+    [[ -n $F_cl_kex$F_sv_kex ]] || return 0
+    t_new "KEXINIT proposals (client vs server, $G_STAR = chosen)" \
+        "Category" "Algorithm" "Client" "Server" "Rating"
+    first=1
+    for c in $CATS; do
+        cl=F_cl_$c; sv=F_sv_$c; clv=${!cl}; svv=${!sv}
+        [[ -n $clv$svv ]] || continue
+        case $c in
+            kex) label="Key exchange" ;;
+            hk) label="Host key" ;;
+            *)
+                case $c in enc_*) label="Cipher" ;; mac_*) label="MAC" ;; comp_*) label="Compression" ;; esac
+                base=${c%_*}
+                local ocl=F_cl_${base}_cs osv=F_sv_${base}_cs ocl2=F_cl_${base}_sc osv2=F_sv_${base}_sc
+                local ncs=N_${base}_cs nsc=N_${base}_sc
+                if [[ ${!ocl} == "${!ocl2}" && ${!osv} == "${!osv2}" && ${!ncs} == "${!nsc}" ]]; then
+                    [[ $c == *_sc ]] && continue
+                else
+                    [[ $c == *_cs ]] && label+=" c$G_TO""s" || label+=" s$G_TO""c"
+                fi ;;
+        esac
+        ch=N_$c; ch=${!ch}
+        cat_kind "$c"
+        (( first )) || t_sep
+        first=0
+        seen=","
+        list=()
+        [[ -n $clv ]] && IFS=, read -r -a list <<< "$clv"
+        if [[ -n $svv ]]; then
+            local -a svl
+            IFS=, read -r -a svl <<< "$svv"
+            for a in "${svl[@]}"; do
+                [[ ",$clv," == *",$a,"* ]] || list+=("$a")
+            done
+        fi
+        for a in "${list[@]}"; do
+            [[ $seen == *",$a,"* ]] && continue
+            seen+="$a,"
+            cm="" sm=""
+            [[ ",$clv," == *",$a,"* ]] && cm="  $G_OK"
+            [[ ",$svv," == *",$a,"* ]] && sm="  $G_OK"
+            if [[ -n $cm && -n $sm ]]; then cmc=$C_G smc=$C_G; else cmc=$C_Y smc=$C_Y; fi
+            rate "$KIND" "$a"
+            if [[ $a == "$ch" ]]; then
+                mark="$G_STAR "; aclr=$C_B$R_CLR
+            else
+                mark="  "; aclr=""
+                [[ $R_CLR == "$C_D" ]] && aclr=$C_D
+            fi
+            t_add "$C_B" "$label" "$aclr" "$mark$a" "$cmc" "$cm" "$smc" "$sm" "$R_CLR" "$R_TXT"
+            label=""
+        done
+    done
+    t_print
+}
+
+# Suggests the -o option that would let ssh connect to a legacy server
+show_hints() {
+    local c base opt q sup svv a found
+    (( NEG_FAILED )) || return 0
+    printf '\n%s%s How to connect anyway%s\n' "$C_BY" "$G_BAR" "$C_N"
+    for c in kex hk enc_cs mac_cs enc_sc mac_sc; do
+        base=NOMATCH_$c; (( ${!base} )) || continue
+        case $c in
+            kex)  opt=KexAlgorithms;     q=kex ;;
+            hk)   opt=HostKeyAlgorithms; q=HostKeyAlgorithms ;;
+            enc_*) opt=Ciphers;          q=cipher ;;
+            mac_*) opt=MACs;             q=mac ;;
+        esac
+        [[ $c == *_sc ]] && { base=NOMATCH_${c%_sc}_cs; (( ${!base} )) && continue; }
+        sup=$(ssh -Q "$q" 2>/dev/null | tr '\n' ',')
+        [[ -z $sup && $q == HostKeyAlgorithms ]] && sup=$(ssh -Q key 2>/dev/null | tr '\n' ',')
+        svv=F_sv_$c; svv=${!svv}
+        found=""
+        local -a svl=()
+        IFS=, read -r -a svl <<< "$svv"
+        for a in "${svl[@]}"; do
+            [[ ",$sup," == *",$a,"* ]] && { found=$a; break; }
+        done
+        if [[ -n $found ]]; then
+            printf '  %s%s%s  %sassh -o %s=+%s ...%s\n' "$C_B" "$opt" "$C_N" "$C_G" "$opt" "$found" "$C_N"
+            [[ $c == hk ]] && printf '  %s(for key login with ssh-rsa add: -o PubkeyAcceptedAlgorithms=+%s)%s\n' "$C_D" "$found" "$C_N"
+        else
+            printf '  %s%s%s  %syour OpenSSH no longer supports anything the server offers: %s%s\n' \
+                "$C_B" "$opt" "$C_N" "$C_R" "$svv" "$C_N"
+        fi
+    done
+}
+
+show_handshake() {  # hook | after | scan
+    compute_negotiated
+    show_connection "$1"
+    show_negotiated
+    if (( SHOW_ALL || SCAN || NEG_FAILED )); then show_proposals; fi
+    show_hints
+}
+
+show_session() {
+    local rc=$1 rk
+    t_new "Session" "Field" "Value"
+    [[ -n $F_authm ]] && t_add "$C_B" "Auth methods" "$C_Y" "$F_authm"
+    if [[ -n $F_authok ]]; then
+        if [[ $F_authok == none ]]; then
+            t_add "$C_B" "Logged in with" "$C_BR" "none (no credentials needed!)"
+        elif [[ -n $F_authkey && $F_authok == publickey ]]; then
+            t_add "$C_B" "Logged in with" "$C_G" "publickey - $F_authkey"
+        else
+            t_add "$C_B" "Logged in with" "$C_G" "$F_authok"
+        fi
+    else
+        t_add "$C_B" "Logged in with" "$C_BR" "not authenticated"
+    fi
+    (( SHOW_ALL )) && [[ -n $F_sigalgs ]] && t_add "$C_B" "Server sig algs" "" "$F_sigalgs"
+    [[ -n $F_xfer ]] && t_add "$C_B" "Transferred" "" "$F_xfer"
+    [[ -n $F_bps ]]  && t_add "$C_B" "Bytes per second" "" "$F_bps"
+    rk=$(( ${F_nkexinit:-0} - 1 ))
+    (( rk > 0 )) && t_add "$C_B" "Rekeys" "" "$rk"
+    if [[ -n $F_exitst ]]; then
+        if [[ $F_exitst == 0 ]]; then t_add "$C_B" "Remote exit" "$C_G" "0"
+        else t_add "$C_B" "Remote exit" "$C_R" "$F_exitst"; fi
+    else
+        if (( rc == 0 )); then t_add "$C_B" "ssh exit" "$C_G" "0"
+        else t_add "$C_B" "ssh exit" "$C_R" "$rc"; fi
+    fi
+    t_print
+}
+
+# ssh -E keeps its own messages off the terminal: replay them
+show_messages() {
+    local m
+    (( ${#ERRS[@]} )) || return 0
+    printf '\n%s%s ssh messages%s\n' "$C_BY" "$G_BAR" "$C_N"
+    for m in "${ERRS[@]}"; do
+        case $m in
+            *denied*|*refused*|*"Could not"*|*"Unable to"*|*"timed out"*|*"Connection closed"*|*rror*|*"No route"*|*"no matching"*)
+                printf '  %s%s%s\n' "$C_R" "$m" "$C_N" ;;
+            *) printf '  %s%s%s\n' "$C_Y" "$m" "$C_N" ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- hook mode
+# Called by ssh through KnownHostsCommand right after the key exchange:
+#   assh __hook <reason> <log> <cols> <color> <all>
+# It must print nothing on stdout and always exit 0, or ssh aborts.
+
+if [[ ${1:-} == __hook ]]; then
+    trap 'exit 0' EXIT
+    reason=${2:-} hook_log=${3:-}
+    COLS=${4:-100} USE_COLOR=${5:-0} SHOW_ALL=${6:-0}
+    [[ $reason == ORDER || ! -f $hook_log || -e $hook_log.shown ]] && exit 0
+    : > "$hook_log.shown"
+    setup_colors; setup_charset
+    parse_log "$hook_log"
+    show_handshake hook >&2
+    printf '\n' >&2
+    exit 0
+fi
+
+# ---------------------------------------------------------------- main
+
+SSH_ARGS=()
+DEST=""
+
+parse_args() {
+    local a ch rest need_val=0 in_cmd=0
+    while (( $# )); do
+        a=$1; shift
+        if (( in_cmd || need_val )); then SSH_ARGS+=("$a"); need_val=0; continue; fi
+        case $a in
+            --scan)     SCAN=1 ;;
+            --all)      SHOW_ALL=1 ;;
+            --no-color) USE_COLOR=0 ;;
+            --log)
+                [[ $# -gt 0 ]] || { echo "assh: --log needs a file" >&2; exit 1; }
+                SAVE_LOG=$1; shift ;;
+            --log=*)    SAVE_LOG=${a#--log=} ;;
+            -h|--help)  usage; exit 0 ;;
+            -E)         SAVE_LOG=${1:-}; shift ;;   # ssh's own log flag: keep a copy instead
+            -E?*)       SAVE_LOG=${a#-E} ;;
+            -q)         ;;                          # would silence the debug log we parse
+            --)
+                SSH_ARGS+=("$a")
+                if (( $# )); then DEST=$1; SSH_ARGS+=("$1"); shift; fi
+                in_cmd=1 ;;
+            -?*)
+                SSH_ARGS+=("$a")
+                rest=${a#-}
+                while [[ -n $rest ]]; do
+                    ch=${rest:0:1}; rest=${rest:1}
+                    case $ch in
+                        [BbcDEeFIiJLlmOoPpQRSWw]) [[ -z $rest ]] && need_val=1; break ;;
+                    esac
+                done ;;
+            *)
+                SSH_ARGS+=("$a")
+                if [[ -z $DEST ]]; then DEST=$a; else in_cmd=1; fi ;;
+        esac
+    done
+}
+
+self_path() {
+    local p=$0 d
+    case $p in /*) ;; *) p=$PWD/$p ;; esac
+    d=$(cd "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+    SELF=$d/$(basename "$p")
+    [[ -f $SELF ]]
+}
+
+term_cols() {
+    local s
+    s=$( { stty size < /dev/tty; } 2>/dev/null ) && s=${s#* }
+    [[ $s =~ ^[0-9]+$ ]] || s=$(tput cols 2>/dev/null)
+    [[ $s =~ ^[0-9]+$ ]] || s=${COLUMNS:-100}
+    (( s < 60 )) && s=60
+    COLS=$s
+}
+
+hook_supported() {  # KnownHostsCommand exists since OpenSSH 8.5
+    local v
+    v=$(ssh -V 2>&1)
+    [[ $v =~ OpenSSH_([0-9]+)\.([0-9]+) ]] || return 1
+    (( BASH_REMATCH[1] > 8 || (BASH_REMATCH[1] == 8 && BASH_REMATCH[2] >= 5) ))
+}
+
+cleanup() { [[ -n ${WORK:-} && -d $WORK ]] && rm -rf "$WORK"; }
+
+main() {
+    parse_args "$@"
+    if [[ -z $DEST ]]; then usage >&2; exit 1; fi
+    command -v ssh >/dev/null 2>&1 || { echo "assh: ssh not found" >&2; exit 1; }
+
+    if [[ $USE_COLOR == auto ]]; then
+        if [[ -t 2 && -z ${NO_COLOR:-} ]]; then USE_COLOR=1; else USE_COLOR=0; fi
+    fi
+    setup_colors; setup_charset; term_cols
+
+    local base=/dev/shm
+    [[ -d $base && -w $base ]] || base=${TMPDIR:-/tmp}
+    WORK=$(mktemp -d "${base%/}/assh.XXXXXX") || { echo "assh: mktemp failed" >&2; exit 1; }
+    trap cleanup EXIT
+    LOG=$WORK/ssh.log
+
+    local -a opts=(-vv -E "$LOG"
+        -o UserKnownHostsFile=/dev/null
+        -o GlobalKnownHostsFile=/dev/null
+        -o StrictHostKeyChecking=no
+        -o ControlPath=none)
+    local rc shown=0 bash_bin
+
+    if (( SCAN )); then
+        opts+=(-o BatchMode=yes -o PreferredAuthentications=none -o ConnectTimeout=10 -n -T)
+        printf '%s%s probing %s (handshake only, no login)...%s\n' "$C_D" "$G_RUN" "$DEST" "$C_N" >&2
+        ssh "${opts[@]}" "${SSH_ARGS[@]}" </dev/null >/dev/null 2>"$WORK/stderr"
+        rc=$?
+        parse_log "$LOG"
+        show_handshake scan >&2
+        if [[ -z $F_neg_enc_cs ]]; then
+            show_messages >&2
+            rc=1
+        else
+            rc=0
+        fi
+    else
+        if hook_supported && self_path; then
+            bash_bin=$(command -v bash)
+            [[ $bash_bin == /* ]] || bash_bin=/bin/bash
+            opts+=(-o "KnownHostsCommand=\"$bash_bin\" \"$SELF\" __hook %I \"$LOG\" $COLS $USE_COLOR $SHOW_ALL")
+        fi
+        printf '%s%s ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no' "$C_D" "$G_RUN" >&2
+        printf ' %q' "${SSH_ARGS[@]}" >&2
+        printf '%s\n' "$C_N" >&2
+
+        trap ':' INT
+        ssh "${opts[@]}" "${SSH_ARGS[@]}"
+        rc=$?
+        trap - INT
+
+        parse_log "$LOG"
+        [[ -e $LOG.shown ]] && shown=1
+        if (( ! shown )) && [[ -n $F_neg_kex$F_cl_kex ]]; then
+            show_handshake after >&2
+        fi
+        show_messages >&2
+        [[ -n $F_neg_enc_cs ]] && show_session "$rc" >&2
+    fi
+
+    if [[ -n $SAVE_LOG ]]; then
+        if tr -d '\r' < "$LOG" > "$SAVE_LOG" 2>/dev/null; then
+            printf '%sDebug log saved to %s%s\n' "$C_D" "$SAVE_LOG" "$C_N" >&2
+        else
+            printf '%sCould not write %s%s\n' "$C_R" "$SAVE_LOG" "$C_N" >&2
+        fi
+    fi
+    exit "$rc"
+}
+
+main "$@"

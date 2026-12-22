@@ -1082,6 +1082,29 @@
             "On Linux it uses ip route and ip addr."
         ]
     },
+    "assh": {
+        "name": "assh",
+        "short_desc": "SSH without host key checks that shows the negotiated KEX, ciphers and MACs in colored tables.",
+        "detailed_desc": [
+            "Usage: assh [--scan] [--all] [--log FILE] [--no-color] [ssh options] [user@]host [command].",
+            "Runs ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no. Any ssh option (-p, -i, -J, -o, -L) is passed through.",
+            "",
+            "Right after the key exchange, before the password prompt, it shows:",
+            "- Client and server banners, host key fingerprint and strict KEX (Terrapin).",
+            "- Negotiated key exchange, host key, cipher, MAC and compression, rated post-quantum, strong, ok or weak.",
+            "",
+            "After the session it shows the auth methods offered, the method and key used, bytes transferred and the exit status.",
+            "",
+            "--all adds the full client vs server proposal table.",
+            "--scan only does the handshake (no login) and also lists the auth methods and server-sig-algs.",
+            "--log FILE saves the raw ssh -vv debug log.",
+            "",
+            "If negotiation fails, it marks the category with no common algorithm and suggests the -o option to connect, such as -o KexAlgorithms=+....",
+            "",
+            "Needs OpenSSH 8.5+ to print the tables mid-handshake; older versions print them after the session.",
+            "ssh errors and warnings appear at the end, because the debug log goes to a temporary file in /dev/shm."
+        ]
+    },
     "deploy": {
         "name": "deploy",
         "short_desc": "Despliega una máquina vulnerable en Docker desde una imagen .tar.",

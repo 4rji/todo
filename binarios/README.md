@@ -446,6 +446,7 @@ sshc                [en binarios-go] [goinst #4] Runs one command across SSH hos
 copyrs              Copies files or folders to an SSH config host selected with fzf; -z sends a tar.gz archive.
 sshp                ssh proxy D 1080 en background, completo, bashfun bash function
 sss                 Shows SSH service status, local IP, current user, and SSH port.
+assh                SSH without host key checks that shows the negotiated KEX, ciphers and MACs in colored tables.
 
 sshsync             Sincroniza el archivo ssh con los nuevos de github. no borra nada
 sshdown             Descarga .ssh/config y crea copia
