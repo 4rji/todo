@@ -882,6 +882,24 @@
         "short_desc": "Installs a PAM module for SSH using a hard‑coded password.",
         "detailed_desc": "Builds and installs a custom PAM module (`pam_verify_auth.so`) that accepts a single hard‑coded password for SSH logins.\n\nRequirements:\n- Linux with SSH daemon\n- `sudo`, `gcc` (Debian/Ubuntu: `sudo apt-get install gcc` | RHEL/CentOS: `sudo yum install gcc`)\n- PAM development headers (Debian/Ubuntu: `sudo apt-get install libpam0g-dev` | RHEL/CentOS: `sudo yum install pam-devel`)\n\nUsage:\n  sshbackdoor Secret-Word\n  sudo systemctl restart sshd"
     },
+    "cssh": {
+        "name": "cssh",
+        "short_desc": "Creates an SSH key if needed, copies it to a remote host and verifies the login.",
+        "detailed_desc": [
+            "Usage: cssh [-pqc] user@host [port] (default port: 22).",
+            "",
+            "No flag: uses a post-quantum key when both ends support it, Ed25519 otherwise.",
+            "-pqc: post-quantum key only; exits with an error if either end does not support it.",
+            "",
+            "Post-quantum key: ~/.ssh/id_mldsa44_ed25519 (ssh-mldsa44-ed25519, OpenSSH 10.6 or newer).",
+            "Ed25519 key: ~/.ssh/id_ed25519.",
+            "Existing keys are never overwritten.",
+            "",
+            "Reports whether the session key exchange is post-quantum.",
+            "Opens a new connection to confirm that the server accepted this exact key.",
+            "Exits with an error if the copy or the login check fails."
+        ]
+    },
     "confssh": {
         "name": "confssh",
         "short_desc": "Adds SSH host entries to ~/.ssh/config from prompts or command-line targets.",

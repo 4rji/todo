@@ -10,24 +10,60 @@ COLOR_WARNING="\033[1;31m"   # Red for warnings and errors
 COLOR_COMMAND="\033[1;33m"   # Yellow for commands
 COLOR_SUCCESS="\033[1;32m"   # Green for success messages
 
-# Print separator line
-echo -e "\n\033[1;31m_________________________________________________________\033[0m\n"
+# Hybrid post-quantum key type (ML-DSA-44 + Ed25519), enabled since OpenSSH 10.6
+PQC_TYPE="ssh-mldsa44-ed25519"
+PQC_KEY=~/.ssh/id_mldsa44_ed25519
+ED_TYPE="ssh-ed25519"
+ED_KEY=~/.ssh/id_ed25519
 
-# Add a line at the beginning to indicate the start of permission verification
-echo -e "\n${COLOR_INFO}Verifying SSH key permissions...${COLOR_RESET}\n"
+info()    { echo -e "${COLOR_INFO}$*${COLOR_RESET}"; }
+warn()    { echo -e "${COLOR_WARNING}$*${COLOR_RESET}" >&2; }
+success() { echo -e "${COLOR_SUCCESS}$*${COLOR_RESET}"; }
+command_line() { echo -e "${COLOR_COMMAND}$*${COLOR_RESET}"; }
+separator() { echo -e "\n${COLOR_LINE}_________________________________________________________${COLOR_RESET}\n"; }
 
-# Check if the user@IP argument was provided
-if [ -z "${1:-}" ]; then
-    echo -e "${COLOR_WARNING}Error: You must provide the user@IP argument${COLOR_RESET}"
-    echo -e "${COLOR_INFO}Usage: $(basename "$0") user@host [port]${COLOR_RESET}"
-    exit 1
+usage() {
+    info "Usage: $(basename "$0") [-pqc] user@host [port]"
+    echo "  (no flag)   Post-quantum key if both ends support it, Ed25519 otherwise"
+    echo "  -pqc        Post-quantum key only, never falls back to Ed25519"
+}
+
+pqc_only=0
+client=""
+ssh_port=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -pqc|--pqc) pqc_only=1 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) warn "Error: Unknown option $1"; usage; exit 2 ;;
+        *)
+            if [ -z "$client" ]; then
+                client="$1"
+            elif [ -z "$ssh_port" ]; then
+                ssh_port="$1"
+            else
+                warn "Error: Unexpected argument $1"; usage; exit 2
+            fi
+            ;;
+    esac
+    shift
+done
+
+if [ -z "$client" ]; then
+    warn "Error: You must provide the user@IP argument"
+    usage
+    exit 2
 fi
 
-# Get the user@IP from the argument
-client="$1"
+ssh_port="${ssh_port:-22}"
+case "$ssh_port" in
+    *[!0-9]*) warn "Error: Invalid port $ssh_port"; usage; exit 2 ;;
+esac
 
-# Get the SSH port from the second argument (default 22)
-ssh_port="${2:-22}"
+work_dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$work_dir"' EXIT
+ssh_log="$work_dir/ssh.log"
 
 # Portable permission read: BSD stat (macOS) vs GNU stat (Linux)
 get_perm() {
@@ -39,80 +75,217 @@ get_perm() {
     fi
 }
 
-# Function to check permissions of a given file
+# Check permissions of a given file
 check_permissions() {
     local file="$1"
     local expected_perm="$2"
     local description="$3"
+    local perm
 
-    if [ -f "$file" ]; then
-        echo -e "\n${COLOR_INFO}Verifying permissions for $description:${COLOR_RESET}"
-        perm=$(get_perm "$file")
-        echo -e "${COLOR_COMMAND}stat (perm) $file -> $perm${COLOR_RESET}"
-
-        if [ "$perm" != "$expected_perm" ]; then
-            echo -e "${COLOR_WARNING}Warning: Incorrect permissions on $description ($perm).${COLOR_RESET}"
-
-            echo ""
-            echo -e "${COLOR_INFO}To fix the permissions, run the following command:${COLOR_RESET}"
-            echo -e "${COLOR_COMMAND}chmod $expected_perm $file${COLOR_RESET}"
-        else
-            echo -e "${COLOR_SUCCESS}Permissions for $description are correct ($perm).${COLOR_RESET}"
-        fi
+    perm=$(get_perm "$file")
+    if [ "$perm" != "$expected_perm" ]; then
+        warn "Warning: Incorrect permissions on $description ($perm)."
+        info "To fix the permissions, run the following command:"
+        command_line "chmod $expected_perm $file"
     else
-        echo -e "${COLOR_WARNING}Error: $description not found at $file${COLOR_RESET}"
+        success "Permissions for $description are correct ($perm)."
     fi
 }
 
-# Paths to the SSH keys
-private_key=~/.ssh/id_ed25519
-public_key=~/.ssh/id_ed25519.pub
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
-# Check permissions for the private key
-check_permissions "$private_key" "600" "SSH ** PRIVATE ** key"
+# Does the local OpenSSH support this key type?
+local_supports() { ssh -Q key 2>/dev/null | grep -qxF -- "$1"; }
 
-# Print separator line
-echo -e "\n${COLOR_LINE}_________________________________________________________${COLOR_RESET}\n"
+# Ask the server which signature algorithms it accepts. sshd announces them
+# (server-sig-algs) before authentication, so no credentials are sent. The host
+# key is ignored for this probe only; the real connections do verify it.
+# Leaves the comma-separated list in $server_algs, and in $server_reached
+# whether the key exchange was completed.
+probe_server() {
+    server_algs=""
+    server_reached=0
+    : > "$ssh_log"
+    ssh -v -E "$ssh_log" -p "$ssh_port" \
+        -o ControlMaster=no -o ControlPath=none \
+        -o BatchMode=yes -o ConnectTimeout=10 \
+        -o PreferredAuthentications=none \
+        -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
+        "$client" true </dev/null >/dev/null 2>&1
+    grep -q 'SSH2_MSG_NEWKEYS received' "$ssh_log" && server_reached=1
+    server_algs=$(sed -n 's/.*server-sig-algs=<\([^>]*\)>.*/\1/p' "$ssh_log" | head -n 1)
+}
 
-# Check permissions for the public key
-check_permissions "$public_key" "644" "SSH ** PUBLIC ** key"
+server_supports() {
+    case ",$server_algs," in
+        *",$1,"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
-# Print separator lines
-echo -e "\n\033[1;32m_________________________________________________________\033[0m"
-echo -e "\n\033[1;32m_________________________________________________________\033[0m"
+show_kex() {
+    local kex
+    kex=$(sed -n 's/.*kex: algorithm: \([^[:space:]]*\).*/\1/p' "$ssh_log" | head -n 1)
+    case "$kex" in
+        "") ;;
+        mlkem*|sntrup*) success "Session key exchange is post-quantum: $kex" ;;
+        *) warn "Session key exchange is NOT post-quantum: $kex" ;;
+    esac
+}
 
-# Show the command that will be executed
+# Create the key if missing. Never overwrites an existing file.
+ensure_key() {
+    local type="$1" key="$2" found
+
+    if exists "$key"; then
+        if ! exists "$key.pub"; then
+            info "Public key missing, deriving it from $key"
+            ssh-keygen -y -f "$key" > "$work_dir/key.pub" || return 1
+            (set -C; cat "$work_dir/key.pub" > "$key.pub") || return 1
+            chmod 644 "$key.pub"
+        fi
+        found=$(awk 'NR == 1 { print $1 }' "$key.pub")
+        if [ "$found" != "$type" ]; then
+            warn "Error: $key.pub is '$found', expected '$type'. Not touching it."
+            warn "Move that key pair elsewhere and run this again."
+            return 1
+        fi
+        success "SSH key already exists at $key, skipping generation."
+    else
+        if exists "$key.pub"; then
+            warn "Error: $key.pub exists without its private key. Not overwriting it."
+            return 1
+        fi
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh || return 1
+        info "No key found at $key. Generating one:"
+        command_line "ssh-keygen -t $type -f $key"
+        ssh-keygen -t "$type" -f "$key" || return 1
+    fi
+}
+
+# Open a new connection offering the key. Succeeds only if the server
+# authenticated us with this exact key (compared by fingerprint).
+login_uses_key() {
+    local key="$1" want got
+    shift
+    want=$(ssh-keygen -lf "$key.pub" | awk '{ print $2 }')
+    [ -n "$want" ] || return 1
+
+    : > "$ssh_log"
+    ssh -v -E "$ssh_log" -p "$ssh_port" -i "$key" \
+        -o ControlMaster=no -o ControlPath=none \
+        -o IdentitiesOnly=yes -o ConnectTimeout=10 \
+        -o PreferredAuthentications=publickey "$@" \
+        "$client" true </dev/null >/dev/null 2>&1
+
+    grep -q 'Authenticated to .* using "publickey"' "$ssh_log" || return 1
+    got=$(grep 'Server accepts key: ' "$ssh_log" | tail -n 1 | grep -oE 'SHA256:[A-Za-z0-9+/]+')
+    [ "$got" = "$want" ]
+}
+
+verify_login() {
+    login_uses_key "$1" && return 0
+    # Another key loaded in the agent may have been used first: retry without it
+    if grep -q 'Authenticated to ' "$ssh_log"; then
+        login_uses_key "$1" -o IdentityAgent=none && return 0
+    fi
+    return 1
+}
+
+echo -e "\n${COLOR_WARNING}_________________________________________________________${COLOR_RESET}\n"
+info "Detecting post-quantum support..."
 echo ""
-echo -e "${COLOR_INFO}The command this script executes to copy the key is:${COLOR_RESET}"
-echo ""
-echo -e "${COLOR_COMMAND}ssh-copy-id -i ~/.ssh/id_ed25519.pub -p $ssh_port $client${COLOR_RESET}"
-echo ""
 
-echo -e "\n${COLOR_LINE}_________________________________________________________${COLOR_RESET}\n"
-
-# Generate the SSH key only if it does not already exist
-if [ ! -f "$private_key" ]; then
-    echo -e "${COLOR_INFO}No SSH key found. Generating one:${COLOR_RESET}"
-    echo -e "${COLOR_COMMAND}ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519${COLOR_RESET}"
-    echo ""
-    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519
+local_pqc=0
+if local_supports "$PQC_TYPE"; then
+    local_pqc=1
+    success "Local:  $PQC_TYPE supported"
 else
-    echo -e "${COLOR_SUCCESS}SSH key already exists at $private_key, skipping generation.${COLOR_RESET}"
+    warn "Local:  $PQC_TYPE not supported ($(ssh -V 2>&1))"
+    if [ "$pqc_only" -eq 1 ]; then
+        warn "Error: -pqc needs OpenSSH 10.6 or newer on this machine. Nothing was changed."
+        exit 1
+    fi
 fi
 
-echo -e "\n${COLOR_LINE}_________________________________________________________${COLOR_RESET}\n"
+probe_server
+server_pqc=0
+if server_supports "$PQC_TYPE"; then
+    server_pqc=1
+    success "Server: $PQC_TYPE supported"
+elif [ "$server_reached" -eq 1 ]; then
+    warn "Server: $PQC_TYPE not supported"
+    if [ "$pqc_only" -eq 1 ]; then
+        warn "Error: $client does not accept post-quantum keys. Nothing was changed."
+        exit 1
+    fi
+else
+    warn "Server: could not detect its capabilities"
+    grep -v 'debug[0-9]:' "$ssh_log" | tail -n 3 >&2
+    if [ "$pqc_only" -eq 1 ]; then
+        warn "Error: could not confirm post-quantum support on $client. Nothing was changed."
+        exit 1
+    fi
+fi
+show_kex
 
-# Add a space before the next command execution
+if [ "$local_pqc" -eq 1 ] && [ "$server_pqc" -eq 1 ]; then
+    key_type="$PQC_TYPE"
+    private_key="$PQC_KEY"
+else
+    key_type="$ED_TYPE"
+    private_key="$ED_KEY"
+fi
+public_key="$private_key.pub"
+
 echo ""
+info "Selected key type: $key_type"
 
-# Copy the SSH key to the host
-echo -e "${COLOR_INFO}Executing:${COLOR_RESET}"
-echo -e "${COLOR_COMMAND}ssh-copy-id -i ~/.ssh/id_ed25519.pub -p $ssh_port $client${COLOR_RESET}"
+separator
+
+ensure_key "$key_type" "$private_key" || { warn "Error: No usable key, nothing was copied."; exit 1; }
+
 echo ""
-ssh-copy-id -i ~/.ssh/id_ed25519.pub -p "$ssh_port" "$client"
+info "Verifying SSH key permissions..."
+check_permissions "$private_key" "600" "SSH ** PRIVATE ** key"
+check_permissions "$public_key" "644" "SSH ** PUBLIC ** key"
 
-echo -e "\n${COLOR_LINE}_________________________________________________________${COLOR_RESET}\n"
+separator
 
-# Final message
-echo ""
-echo -e "${COLOR_SUCCESS}Key successfully copied to $client on port $ssh_port${COLOR_RESET}"
+if verify_login "$private_key"; then
+    success "The key is already installed on $client, nothing to copy."
+else
+    # -f: we just checked that this key does not log in. ssh-copy-id's own check
+    # can be fooled by another key from ~/.ssh/config and skip the copy.
+    info "Executing:"
+    command_line "ssh-copy-id -f -i $public_key -p $ssh_port $client"
+    echo ""
+    ssh-copy-id -f -i "$public_key" -p "$ssh_port" \
+        -o ControlMaster=no -o ControlPath=none "$client"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        warn "Error: ssh-copy-id failed (exit code $rc). The key was not copied."
+        exit "$rc"
+    fi
+
+    separator
+    info "Verifying login with the new key..."
+    if ! verify_login "$private_key"; then
+        warn "Error: The key was copied, but logging in with it failed."
+        grep -v 'debug[0-9]:' "$ssh_log" | tail -n 5 >&2
+        warn "Check PubkeyAuthentication, PubkeyAcceptedAlgorithms and ~/.ssh permissions on the server."
+        exit 1
+    fi
+    success "Key successfully copied to $client on port $ssh_port"
+fi
+
+success "Login verified with $private_key ($key_type)"
+
+# ssh only tries its default identity files (or those in ~/.ssh/config)
+if ! ssh -G -p "$ssh_port" "$client" 2>/dev/null </dev/null |
+        sed -n 's/^identityfile //p' | sed "s|^~|$HOME|" | grep -qxF -- "$private_key"; then
+    echo ""
+    info "ssh does not use this key by default. Connect with:"
+    command_line "ssh -i $private_key -p $ssh_port $client"
+fi

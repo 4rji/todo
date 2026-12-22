@@ -454,7 +454,7 @@ sshk                kitty +kitten ssh
 sshexit             Instala un mensaje de salida de ssh en la zsh ZSH
 x11uso              Instrucciones para x11
 fixssh              Seguido de la ip, para borrar la ip del localhost cuando se duplica	
-cssh                copia tu clave a una maquina remota (Linux/macOS, puerto 22 por defecto)
+cssh                Copies your SSH key to a remote host and verifies the login; post-quantum key if both ends support it, else Ed25519 (-pqc = PQC only).
 confssh             Adds SSH hosts to ~/.ssh/config interactively or from user@host arguments.
 sshmont             Monta una carpeta usando sshh           Edita el banner de inicio de session de ssh, cuando se loguea
 sshcm               Mac version: envia comando a todos los hosts por medio de ssh, tipo ansible
