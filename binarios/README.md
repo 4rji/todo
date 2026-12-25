@@ -864,6 +864,7 @@ Mac-cache-cleaner   [en GitHub] Inspects macOS Library storage and helps remove 
 finanzas-app        [en GitHub] Tracks personal accounts, assets, debts and installment plans.
 
 ###------ Projects - AI & notes
+cargarmodelo        Recommends a local Ollama model for Artex and lets you choose which model to run.
 notes-ai            [en GitHub] Searches local notes and answers questions using OpenAI or Anthropic models.
 
 ###------ Projects - Personal scripts, dotfiles & setup

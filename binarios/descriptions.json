@@ -1,4 +1,16 @@
 {
+    "cargarmodelo": {
+        "name": "cargarmodelo",
+        "short_desc": "Recommends a local Ollama model for Artex and lets you choose which model to run.",
+        "detailed_desc": [
+            "Lists installed models and reports GPU memory use for loaded models.",
+            "Ranks local candidates by tool support, default thinking behavior, quantization and estimated VRAM needs.",
+            "The recommendation relies on model metadata and does not verify Artex compatibility.",
+            "",
+            "Use --list-only to inspect models without starting one.",
+            "In interactive mode, it rechecks the selected model and rejects remote backends before launch."
+        ]
+    },
     "serviciouser": {
         "name": "serviciouser",
         "short_desc": "Runs a command as a transient systemd user service and follows its logs.",

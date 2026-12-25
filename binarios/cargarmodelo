@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+"""Inspect local Ollama models, recommend Artex candidates, and ask what to run.
+
+Requires Python 3.10+, Ollama, and nvidia-smi for automatic NVIDIA detection.
+Uses only the standard library and the configured Ollama server. Recommendations
+are metadata-based heuristics, not benchmarks or verified Artex compatibility.
+"""
+
+import argparse
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+
+
+GIB = 1024 ** 3
+PREFERRED_MODEL = "huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_k_m"
+
+
+class SelectorError(Exception):
+    """An actionable discovery or launch failure."""
+
+
+class Colors:
+    codes = {"red": "31", "green": "32", "yellow": "33", "cyan": "36", "bold": "1"}
+
+    def __init__(self, mode="auto"):
+        self.enabled = mode == "always" or (
+            mode == "auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ
+        )
+
+    def __call__(self, text, color):
+        return f"\033[{self.codes[color]}m{text}\033[0m" if self.enabled else text
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise SelectorError("Ollama devolvió una redirección; no se seguirá.")
+
+
+def ollama_url(value):
+    """Normalize OLLAMA_HOST using Ollama's scheme and default-port conventions."""
+    try:
+        value = value.strip().strip("\"'").strip() or "127.0.0.1:11434"
+        if "://" in value:
+            scheme, address = value.split("://", 1)
+            scheme = scheme.lower()
+            default_port = {"http": 80, "https": 443}.get(scheme)
+            if default_port is None:
+                raise ValueError
+        else:
+            scheme, address, default_port = "http", value, 11434
+        authority, separator, path = address.partition("/")
+        if not authority or authority.startswith(":") and authority.count(":") == 1:
+            authority = "127.0.0.1" + authority
+        if not authority.startswith("[") and authority.count(":") > 1:
+            ipaddress.IPv6Address(authority)
+            authority = "[" + authority + "]"
+        parsed = urllib.parse.urlsplit(
+            scheme + "://" + authority + ("/" + path if separator else "")
+        )
+        host = parsed.hostname
+        port = parsed.port if parsed.port is not None else default_port
+        if (not host or any(char.isspace() for char in host)
+                or parsed.username is not None or parsed.password is not None
+                or parsed.query or parsed.fragment or not 1 <= port <= 65535):
+            raise ValueError
+        if host == "0.0.0.0":
+            host = "127.0.0.1"
+        elif host == "::":
+            host = "::1"
+        if ":" in host:
+            host = "[" + host + "]"
+        return f"{scheme}://{host}:{port}" + parsed.path.rstrip("/")
+    except ValueError as exc:
+        raise SelectorError(
+            "OLLAMA_HOST/--host no es una dirección HTTP(S) válida. "
+            "Formatos admitidos: servidor:11434 o http://servidor:11434."
+        ) from exc
+
+
+class OllamaAPI:
+    def __init__(self, host, timeout):
+        self.host = host
+        self.timeout = timeout
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect()
+        )
+
+    def request(self, route, payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            self.host + route, data=data,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                body = response.read(4 * 1024 * 1024 + 1)
+            if len(body) > 4 * 1024 * 1024:
+                raise SelectorError(f"Respuesta demasiado grande en {route}.")
+            result = json.loads(body)
+            if not isinstance(result, dict):
+                raise ValueError("expected a JSON object")
+            return result
+        except urllib.error.HTTPError as exc:
+            raise SelectorError(f"Ollama respondió HTTP {exc.code} en {route}.") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise SelectorError(f"No se pudo consultar {self.host}{route}: {exc}") from exc
+        except (ValueError, UnicodeError) as exc:
+            raise SelectorError(f"Respuesta JSON inválida en {route}.") from exc
+
+    def models(self):
+        rows = self.request("/api/tags").get("models")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise SelectorError("La lista de modelos de Ollama tiene un formato inesperado.")
+        return rows
+
+
+def number(value):
+    try:
+        result = float(value)
+        return result if math.isfinite(result) and result >= 0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def command_output(args):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=8)
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def hardware():
+    """Return NVIDIA cards and system RAM without changing system settings."""
+    cards = []
+    binary = shutil.which("nvidia-smi")
+    if binary:
+        output = command_output([
+            binary, "--query-gpu=name,memory.total,memory.free",
+            "--format=csv,noheader,nounits",
+        ])
+        for line in output.splitlines():
+            parts = line.rsplit(",", 2)
+            if len(parts) == 3:
+                total, free = number(parts[1]) / 1024, number(parts[2]) / 1024
+                if total > 0:
+                    cards.append((parts[0].strip(), total, min(total, free)))
+    ram = 0.0
+    try:
+        if platform.system() == "Linux":
+            values = Path("/proc/meminfo").read_text().splitlines()
+            ram = next(number(line.split()[1]) / 1024 ** 2
+                       for line in values if line.startswith("MemTotal:"))
+        elif platform.system() == "Darwin":
+            ram = number(command_output(["/usr/sbin/sysctl", "-n", "hw.memsize"])) / GIB
+    except (OSError, StopIteration):
+        pass
+    return cards, ram
+
+
+def thinking_status(name, info, capabilities):
+    """Return whether the default is non-thinking, plus the evidence label."""
+    controls = info.get("thinking")
+    if isinstance(controls, dict):
+        values = controls.get("values")
+        if controls.get("default") is False or values == [False]:
+            return True, "desactivado por defecto (metadatos de Ollama)"
+        if controls.get("default") is True or values:
+            return False, "activo o configurable (metadatos de Ollama)"
+    metadata = info.get("model_info") or {}
+    signature = (name + " " + str(metadata.get("general.name", ""))).lower()
+    # This known base is non-thinking even if a shared template exposes thinking.
+    if ("qwen3" in signature and "instruct-2507" in signature
+            and "thinking" not in signature):
+        return True, "sin thinking (base Instruct-2507 deducida del nombre)"
+    if "thinking" in capabilities:
+        return False, "declarado por Ollama; estado por defecto no confirmado"
+    return False, "no confirmado; no se asume que esté desactivado"
+
+
+def remote_model(name, *records):
+    return (":cloud" in name.lower() or "-cloud" in name.lower()
+            or any(record.get("remote_host") or record.get("remote_model")
+                   for record in records))
+
+
+@dataclass
+class Model:
+    name: str
+    size: float
+    digest: str
+    parameters: str = "desconocido"
+    quant: str = "desconocida"
+    quant_source: str = "no disponible"
+    capabilities: set = field(default_factory=set)
+    direct: bool = False
+    thinking: str = "no confirmado"
+    uncensored_hint: bool = False
+    remote: bool = False
+    error: str = ""
+    loaded_vram: float = 0.0
+    estimated: float = 0.0
+    reasons: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    score: float = 0.0
+
+
+def quantization(name, reported):
+    """Prefer actual metadata and label any fallback inferred from the tag."""
+    quant = str(reported or "").strip().upper()
+    if quant not in ("", "UNKNOWN", "DESCONOCIDA", "UNSPECIFIED", "NONE", "N/A"):
+        return quant, "metadatos de Ollama"
+    tag = name.rsplit(":", 1)[-1].upper()
+    match = re.search(
+        r"(?<![A-Z0-9])((?:IQ[1-4]|Q[2-8])(?:_[A-Z0-9]+)+|BF16|F16|F32)(?![A-Z0-9])",
+        tag,
+    )
+    if match:
+        return match.group(1), "deducida de la etiqueta; metadatos UNKNOWN"
+    return "UNKNOWN", "no disponible en los metadatos ni en la etiqueta"
+
+
+def inspect_model(api, row):
+    name = row.get("name") or row.get("model")
+    if not isinstance(name, str) or not name or name.startswith("-") or any(
+            ord(char) < 32 or ord(char) == 127 for char in name):
+        raise SelectorError("Ollama devolvió un nombre de modelo inválido.")
+    model = Model(name, number(row.get("size")) / GIB, str(row.get("digest", "")))
+    model.remote = remote_model(name, row)
+    if model.remote:
+        return model
+    try:
+        info = api.request("/api/show", {"model": name, "verbose": False})
+        model.remote = remote_model(name, row, info)
+        details = {**(row.get("details") or {}), **(info.get("details") or {})}
+        model.parameters = str(details.get("parameter_size") or "desconocido")
+        model.quant, model.quant_source = quantization(name, details.get("quantization_level"))
+        model.capabilities = {str(item) for item in info.get("capabilities", [])}
+        model.direct, model.thinking = thinking_status(name, info, model.capabilities)
+        model.uncensored_hint = any(word in name.lower()
+                                    for word in ("uncensored", "abliterat", "heretic", "josiefied"))
+    except (SelectorError, TypeError, ValueError, AttributeError) as exc:
+        model.error = str(exc)
+    return model
+
+
+def assess(model, capacity, free, reserve, allow_standard=False):
+    """Apply conservative eligibility checks, not a measured quality ranking."""
+    model.reasons = []
+    model.warnings = []
+    model.estimated = model.size + reserve
+    if model.remote:
+        model.reasons.append("modelo remoto/cloud")
+    if model.error:
+        model.reasons.append("no se pudieron inspeccionar sus metadatos")
+    if "completion" not in model.capabilities:
+        model.reasons.append("chat/generación no declarado por Ollama")
+    if "tools" not in model.capabilities:
+        model.reasons.append("llamadas a herramientas no declaradas por Ollama")
+    if not model.uncensored_hint and not allow_standard:
+        model.reasons.append("uncensored no identificable por el nombre")
+    if not model.direct:
+        model.reasons.append("sin thinking no confirmado por metadatos/base conocida")
+    if model.quant.startswith(("IQ1", "IQ2", "Q2")):
+        model.reasons.append("cuantización extrema; no recomendado automáticamente para Artex")
+    if model.quant in ("DESCONOCIDA", "UNKNOWN") or model.size <= 0:
+        model.reasons.append("tamaño o cuantización desconocidos")
+    if capacity <= 0:
+        model.reasons.append("sin datos de capacidad NVIDIA")
+    elif model.estimated > capacity:
+        model.reasons.append("pesos + reserva superan la VRAM total estimada")
+    if (capacity > 0 and model.size > 0 and model.estimated <= capacity
+            and model.estimated > free + model.loaded_vram):
+        model.warnings.append(
+            f"Ahora hay {free:.2f} GiB de VRAM libres y la estimación requiere "
+            f"{model.estimated:.2f} GiB. Hay capacidad total, pero la carga completa "
+            "en GPU depende de liberar memoria ocupada."
+        )
+    model.score = 100 - model.size * 3
+    if model.name.lower() == PREFERRED_MODEL:
+        model.score += 25
+    if "coder" in model.name.lower():
+        model.score += 5
+    if model.quant.startswith(("IQ3", "Q3")):
+        model.score -= 15
+
+
+def recommendation(model, capacity):
+    """Describe each model's role without claiming measured task quality."""
+    if model.remote:
+        return "red", "Servicio remoto/cloud: fuera de esta prueba de modelos locales."
+    if model.error:
+        return "yellow", "Revisar sus metadatos antes de elegirlo; no se pudo evaluarlo."
+    if "embedding" in model.capabilities and "completion" not in model.capabilities:
+        return "cyan", "Para búsqueda semántica/embeddings; no para el chat de Artex."
+    if "completion" not in model.capabilities:
+        return "yellow", "Generación de texto no declarada; falta información para recomendarlo."
+    if capacity > 0 and model.estimated > capacity:
+        return "red", "Desaconsejado para Artex en esta GPU: la memoria estimada supera su VRAM total."
+    if model.quant.startswith(("IQ1", "IQ2", "Q2")):
+        return "red", "Solo para experimentación: la cuantización extrema es un compromiso fuerte de calidad."
+    if not model.reasons:
+        return "green", "Candidato para Artex: herramientas declaradas, sin thinking por defecto y tamaño adecuado."
+    if model.quant in ("DESCONOCIDA", "UNKNOWN"):
+        return "yellow", "Revisar la cuantización; todavía no lo recomendaría para Artex."
+    if "vision" in model.capabilities and "tools" in model.capabilities:
+        return "yellow", "Para imágenes y pruebas con herramientas; revisar las advertencias antes de usarlo en Artex."
+    if "tools" in model.capabilities:
+        return "yellow", "Alternativa con herramientas; para Artex hay aspectos pendientes de confirmar."
+    if "coder" in model.name.lower():
+        return "yellow", "Para probar tareas de código; la integración con herramientas de Artex no está declarada."
+    if "vision" in model.capabilities:
+        return "yellow", "Para conversación e imágenes; herramientas de Artex sin confirmar."
+    return "yellow", "Para conversación de texto; revisar las advertencias antes de elegirlo para Artex."
+
+
+def describe(model, index, capacity=0, colors=None):
+    colors = colors or Colors("never")
+    color, advice = recommendation(model, capacity)
+    print(colors(f"\nModelo {index}: {model.name}", "cyan"))
+    print(colors(f"  Recomendación: {advice}", color))
+    if model.remote:
+        print("  Hace: modelo remoto/cloud; excluido para esta prueba local.")
+        return
+    functions = []
+    if "completion" in model.capabilities:
+        functions.append("chat/generación de texto")
+    if "tools" in model.capabilities:
+        functions.append("llamadas a herramientas")
+    if "vision" in model.capabilities:
+        functions.append("análisis de imágenes")
+    if "embedding" in model.capabilities:
+        functions.append("embeddings/búsqueda semántica")
+    print("  Hace (declarado por Ollama): " + (", ".join(functions) or "no confirmado"))
+    print(f"  Parámetros: {model.parameters}; cuantización: {model.quant}; pesos: {model.size:.2f} GiB")
+    print(f"  Fuente de cuantización: {model.quant_source}")
+    print(f"  Thinking: {model.thinking}")
+    print("  Uncensored: " + ("indicado por el nombre; comportamiento no verificado"
+                                 if model.uncensored_hint else "no confirmado"))
+    if "coder" in model.name.lower():
+        print("  Perfil inferido del nombre: programación; calidad no medida.")
+    print(f"  VRAM orientativa (pesos + reserva): {model.estimated:.2f} GiB")
+    if model.error:
+        print(f"  Error: {model.error}")
+    print("  Para Artex: " + ("candidato según los criterios del script"
+                               if not model.reasons else "; ".join(model.reasons)))
+    for warning in model.warnings:
+        print(colors(f"  Aviso de carga: {warning}", "yellow"))
+
+
+def choose_model(models, recommended, capacity, colors):
+    """Require an explicit model number and confirmation before launch."""
+    print(colors("\nElige qué modelo quieres abrir:", "bold"))
+    for index, model in enumerate(models, start=1):
+        color, _ = recommendation(model, capacity)
+        marker = " [RECOMENDADO PARA ARTEX]" if model is recommended else ""
+        print(colors(f"  {index}) {model.name}{marker}", color))
+    print("  0) Salir")
+    while True:
+        try:
+            answer = input(f"\nNúmero del modelo (1-{len(models)}; 0 para salir): ").strip()
+            if answer.lower() in ("0", "q", "salir"):
+                return None
+            try:
+                index = int(answer)
+            except ValueError:
+                print(colors("Escribe un número; no se selecciona ningún modelo por defecto.", "yellow"))
+                continue
+            if not 1 <= index <= len(models):
+                print(colors("Ese número no aparece en la lista.", "yellow"))
+                continue
+            selected = models[index - 1]
+            if selected.remote:
+                print(colors("Ese modelo usa un servicio remoto. Elige uno local.", "red"))
+                continue
+            if selected.error or "completion" not in selected.capabilities:
+                print(colors("No se pudo confirmar que ese modelo permita abrir un chat. Elige otro.", "yellow"))
+                continue
+            print(colors(f"\nElegiste el modelo {index}: {selected.name}", "cyan"))
+            color, advice = recommendation(selected, capacity)
+            print(colors(f"Recomendación: {advice}", color))
+            for warning in selected.reasons + selected.warnings:
+                print(colors(f"  Aviso: {warning}", "yellow"))
+            confirmation = input("¿Abrir ESTE modelo con Ollama? [s/N]: ").strip().lower()
+            if confirmation in ("s", "si", "sí", "y", "yes"):
+                return selected
+            if confirmation in ("0", "q", "salir"):
+                return None
+            print("No se abrió ningún modelo. Puedes elegir otro número o salir con 0.")
+        except EOFError:
+            print("\nSin selección o confirmación: no se abrirá ningún modelo.")
+            return None
+
+
+def positive(value):
+    try:
+        result = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Se requiere un número positivo.") from exc
+    if not math.isfinite(result) or result <= 0:
+        raise argparse.ArgumentTypeError("Se requiere un número positivo y finito.")
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list-only", action="store_true", help="Inspect without starting a model.")
+    parser.add_argument("--host", default=os.getenv("OLLAMA_HOST") or "127.0.0.1:11434",
+                        help="Ollama endpoint; honors OLLAMA_HOST, including LAN IPs and hostnames.")
+    parser.add_argument("--vram-gib", type=positive,
+                        help="Explicit VRAM budget in GiB when NVIDIA discovery is unavailable.")
+    parser.add_argument("--reserve-gib", type=positive, default=1.5,
+                        help="Heuristic VRAM reserve beyond model weights (default: 1.5 GiB).")
+    parser.add_argument("--timeout", type=positive, default=10,
+                        help="Timeout for each API request, in seconds (default: 10).")
+    parser.add_argument("--allow-standard", action="store_true",
+                        help="Also consider names without an uncensored/abliterated marker.")
+    parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
+                        help="Terminal colors (default: auto; respects NO_COLOR).")
+    args = parser.parse_args(argv)
+    colors = Colors(args.color)
+    host = ollama_url(args.host)
+    binary = shutil.which("ollama")
+    if not binary:
+        raise SelectorError("No se encontró el ejecutable de Ollama en PATH.")
+    binary = str(Path(binary).resolve())
+    api = OllamaAPI(host, args.timeout)
+    rows = api.models()
+    if not rows:
+        print("No hay modelos instalados en este Ollama.")
+        return 2
+    cards, ram = hardware()
+    print(f"Sistema: {platform.system()} {platform.release()} {platform.machine()}")
+    print(f"Python: {platform.python_version()}; RAM total: {ram:.2f} GiB" if ram
+          else f"Python: {platform.python_version()}; RAM total: no detectada")
+    print(f"Servidor Ollama configurado: {host}")
+    try:
+        print("Servidor Ollama: " + str(api.request("/api/version").get("version", "desconocido")))
+    except SelectorError as exc:
+        print(f"Aviso: {exc}")
+    capacity = free = 0.0
+    if len(cards) == 1:
+        name, capacity, free = cards[0]
+        print(f"GPU: {name}; VRAM total: {capacity:.2f} GiB; libre: {free:.2f} GiB")
+    elif len(cards) > 1:
+        print("Hay varias GPU NVIDIA: no se sumará su VRAM ni se asumirá su asignación.")
+        for name, total, available in cards:
+            print(f"  {name}: {total:.2f} GiB totales, {available:.2f} GiB libres")
+    else:
+        print("No se pudo consultar una GPU NVIDIA mediante nvidia-smi.")
+    if args.vram_gib is not None:
+        capacity = args.vram_gib
+        free = min(free, capacity) if len(cards) == 1 else capacity
+        print(f"Presupuesto explícito: {capacity:.2f} GiB; no demuestra uso real de GPU.")
+    loaded = {}
+    loaded_digests = {}
+    try:
+        loaded_rows = api.request("/api/ps").get("models", [])
+        if not isinstance(loaded_rows, list) or any(not isinstance(row, dict) for row in loaded_rows):
+            raise SelectorError("La lista de modelos cargados tiene un formato inesperado.")
+        print("\nModelos cargados actualmente por Ollama:")
+        if not loaded_rows:
+            print("  Ninguno reportado.")
+        for row in loaded_rows:
+            loaded_name = row.get("name") or row.get("model") or "nombre no informado"
+            loaded_vram = number(row.get("size_vram")) / GIB
+            loaded[loaded_name] = loaded_vram
+            if row.get("digest"):
+                loaded_digests[row["digest"]] = loaded_vram
+            print(f"  {loaded_name}: {loaded_vram:.2f} GiB en GPU, según Ollama")
+    except (SelectorError, TypeError, AttributeError) as exc:
+        print(f"Aviso: no se pudo consultar la VRAM de los modelos cargados: {exc}")
+    print(colors("\nCriterios para recomendar un modelo a Artex:", "bold"))
+    print("local, uncensored por nombre, herramientas declaradas,")
+    print("sin thinking por defecto, cuantización no extrema y capacidad total estimada en NVIDIA.")
+    print("Entre los candidatos se prioriza el 4B Instruct-2507 que ya estabas probando.")
+    print("No se cargan todos los modelos ni se ejecuta un benchmark de calidad/Artex.")
+    print(f"La reserva de {args.reserve_gib:.2f} GiB es orientativa: el contexto puede necesitar más.")
+    models = []
+    for index, row in enumerate(rows, start=1):
+        model = inspect_model(api, row)
+        if len(cards) == 1:
+            model.loaded_vram = max(loaded.get(model.name, 0.0), loaded_digests.get(model.digest, 0.0))
+        assess(model, capacity, free, args.reserve_gib, args.allow_standard)
+        describe(model, index, capacity, colors)
+        models.append(model)
+    candidates = [model for model in models if not model.reasons]
+    recommended = max(candidates, key=lambda model: (model.score, model.name)) if candidates else None
+    if recommended:
+        number_in_list = next(index for index, model in enumerate(models, start=1) if model is recommended)
+        print(colors(f"\nPara Artex recomiendo el modelo {number_in_list}: {recommended.name}", "green"))
+        print("Motivo: herramientas declaradas, sin thinking por defecto y capacidad total estimada suficiente.")
+    else:
+        print(colors("\nNo hay un recomendado para Artex con estos criterios. Puedes elegir un chat local bajo tu criterio.", "yellow"))
+    print("La compatibilidad y calidad dentro de Artex siguen pendientes de comprobar.")
+    if args.list_only:
+        print("Modo de listado: no se ejecutará Ollama.")
+        return 0
+    chosen = choose_model(models, recommended, capacity, colors)
+    if chosen is None:
+        print("Cancelado: no se abrió ningún modelo.")
+        return 0
+    if chosen.warnings:
+        print("Aviso: hay VRAM ocupada. Ollama podría esperar o liberar modelos inactivos para cargarlo.")
+        print("Para comprobar el reparto de memoria CPU/GPU durante la ejecución, usa ollama ps.")
+    # Recheck the installed model identity before handing over the terminal.
+    current = next((row for row in api.models()
+                    if (row.get("name") or row.get("model")) == chosen.name), None)
+    if current is None or (chosen.digest and current.get("digest") != chosen.digest):
+        raise SelectorError("El modelo seleccionado cambió o desapareció durante la inspección.")
+    fresh = api.request("/api/show", {"model": chosen.name, "verbose": False})
+    if remote_model(chosen.name, current, fresh):
+        raise SelectorError("El modelo seleccionado tiene un backend remoto; no se iniciará.")
+    command = [binary, "run", "--", chosen.name]
+    print("\nAbriendo: " + shlex.join(command), flush=True)
+    environment = dict(os.environ, OLLAMA_HOST=host)
+    os.execve(binary, command, environment)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nCancelado.", file=sys.stderr)
+        sys.exit(130)
+    except (SelectorError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
