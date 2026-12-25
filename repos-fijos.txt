@@ -1,14 +1,20 @@
 # CCDC & blue team
 https://github.com/4rji/Scoring-system
 https://github.com/4rji/Windows-ccdc-app
+https://github.com/4rji/CCDC_Red_Team_Artifacts-
+https://github.com/4rji/ccdc-agent
+https://github.com/4rji/CCDC-Topology-Esxi-server
+https://github.com/4rji/openstack
 
 https://github.com/4rji/firewall_with_iptables
 https://github.com/4rji/artilleria-pesada
 https://github.com/4rji/backd
+https://github.com/4rji/artex-detector
 
 # Incident response & forensics
 https://github.com/4rji/forensic-diff-viewer
 https://github.com/4rji/exiftool-webtool
+https://github.com/4rji/iewin7-incident-response-report
 
 # Security & pentest tools
 https://github.com/4rji/NmapX
@@ -20,6 +26,11 @@ https://github.com/4rji/Web-monitor-siege
 https://github.com/4rji/LocIp
 https://github.com/4rji/GhostFox
 https://github.com/4rji/what-is-my-agent
+https://github.com/4rji/cve-atlas
+https://github.com/4rji/CVE-security-advisores-DB
+https://github.com/4rji/shieldedsites
+https://github.com/4rji/tty_shells
+https://github.com/4rji/YubiKey-demo
 
 # Forks of other people's projects
 https://github.com/4rji/ecapture
@@ -36,22 +47,37 @@ https://github.com/4rji/ttpoe
 https://github.com/4rji/WireGuard-Switcher
 https://github.com/4rji/wifi-signal-finder
 https://github.com/4rji/Detector
+https://github.com/4rji/wifito
 
 # Digi, IoT & MQTT
 https://github.com/4rji/MQTT-power-location-Dashboard
 https://github.com/4rji/mosquitto-dash-mqtt
 https://github.com/4rji/mqtt-dashboards-python
+https://github.com/4rji/digi-techsupport
+https://github.com/4rji/Engineering-Testing-Toolkit
+https://github.com/4rji/firmware-update-web
+https://github.com/4rji/mqtt-esp32-sensors
+https://github.com/4rji/plan-digi
 
 # macOS apps
 https://github.com/4rji/macsync
 https://github.com/4rji/topp
 https://github.com/4rji/Mac-cache-cleaner
 https://github.com/4rji/finanzas-app
+https://github.com/4rji/DiskFlow
+https://github.com/4rji/MacOCR
+https://github.com/4rji/newprocessmac
 
 # AI & notes
 https://github.com/4rji/notes-ai
 https://github.com/4rji/lantern
 https://github.com/4rji/tty-voice
+https://github.com/4rji/markdown-converter
+https://github.com/4rji/trabajos-mcp
+
+# Coursework
+https://github.com/4rji/cybr412
+https://github.com/4rji/ics232-slides
 
 # Personal scripts, dotfiles & setup
 https://github.com/4rji/4rji
@@ -60,6 +86,11 @@ https://github.com/4rji/mi-kali
 https://github.com/4rji/docker-RUN
 https://github.com/4rji/mann
 https://github.com/4rji/nvidia-smi
+https://github.com/4rji/chismes
+https://github.com/4rji/dotfiles
+https://github.com/4rji/linux-art-monitor
+https://github.com/4rji/speed-disk
+https://github.com/4rji/todo_program
 
 # Private repos
 https://github.com/4rji/blurzel
