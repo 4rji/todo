@@ -178,7 +178,7 @@ x11inst             Instala x11 u otros desktops kali y sddm por default
 batinst             Interactively installs and configures bat, fzf, thefuck, and zoxide.
 tiles               Instala la configuracion de tiles sdd manager krohn y da instruciones de descarga
 nvidiapromox        instala nvidia passtrhought 3070, en promox
-nv-agent            binario en comprimidos, el agente de nvidia para gpu monitor
+nv-agent            [en GitHub] agente de nvidia para gpu monitor, es agente.py del repo nvidia-smi (python, puerto 3001, muestra el modelo de ollama); lo instala binariosgo en /opt/4rji/bin
 nvidiakali          Instala nvidia en kali, baja el driver  
 mesloinst           Instala las fuentes meslo - font meslo
 mesloinst2          Para instalar manualmente las fuentes (nixos) pero funciona otras - font
