@@ -45,6 +45,7 @@ add_tool art-monitor 'linux-art-monitor: muestra recursos de equipos Linux y mac
 add_tool diskflow 'App de escritorio Wails. Mide velocidad de lectura y escritura de disco (disk speed), IOPS y latencia en SSD, HDD y almacenamiento de red.' 'Wails desktop app. Benchmark disk speed, read/write throughput, IOPS and latency on SSDs, HDDs and network storage.'
 add_tool webid 'Identifica cómo se presenta un sitio web: servidor, framework, CDN, cabeceras, cookies y certificado TLS, en tablas de color.' 'Identify how a website presents itself: server, framework, CDN, headers, cookies, and TLS certificate, in color tables.'
 add_tool portmon 'Registra en UTC aperturas y cierres TCP/UDP y tiempos de arranque en Linux, en local o por SSH.' 'Track TCP/UDP changes and boot times in UTC on Linux hosts, locally or over SSH.'
+add_tool server-status 'Lee una lista de dominios y muestra en una tabla cuáles están online o caídos.' 'Read a list of domains and show in a table which are online or down.'
 
 msg() {
     if [[ $language == es ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi
@@ -323,7 +324,7 @@ build_tool() {
     case $bin in
         locip|mann) go install "github.com/4rji/$bin@latest"; return ;;
         vulnx) go install github.com/projectdiscovery/cvemap/cmd/vulnx@latest; return ;;
-        backd|chismes) repo=$bin; directory=.; ref=HEAD ;;
+        backd|chismes|server-status) repo=$bin; directory=.; ref=HEAD ;;
         art-monitor)
             repo=linux-art-monitor; directory=.; ref=HEAD
             if [[ $reinstall == 0 && -e $HOME/github/$repo/.git ]]; then
@@ -337,6 +338,9 @@ build_tool() {
     # Reinstall from upstream even if a local checkout is behind.
     if [[ $reinstall == 0 && $bin == portmon && -f $HOME/Documents/GitHub/binarios-go/portmon/go.mod ]]; then
         cd "$HOME/Documents/GitHub/binarios-go/portmon"
+    elif [[ $bin == server-status && -f $HOME/GitHub/server-status/go.mod ]]; then
+        # The GitHub repository is private: use the local checkout, also to reinstall.
+        cd "$HOME/GitHub/server-status"
     else
         checkout_source "$repo" "$directory" "$ref" "$source_url"
     fi

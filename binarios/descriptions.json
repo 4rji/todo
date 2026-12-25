@@ -849,6 +849,29 @@
         "short_desc": "Barrido de ping en una subred /24, muestra hosts vivos.",
         "detailed_desc": "pingsw <subred>\nEj: pingsw 10.10.10 recorre 10.10.10.1-254 con ping -c 1 -W 1 en paralelo, imprime solo los hosts que responden (grep 'bytes from')."
     },
+    "vmips": {
+        "name": "vmips",
+        "short_desc": "Pings /24 IPv4 networks on Linux with live progress and colored results; prints only responding IPs when redirected.",
+        "detailed_desc": [
+            "Requires Bash and Linux ping (iputils).",
+            "Run inside the VM to check ICMP connectivity to destination networks.",
+            "",
+            "Edit NETWORKS with destination /24 prefixes, without the last octet.",
+            "Default network: 192.168.1.0/24; checks addresses 1 through 254.",
+            "Runs up to 20 checks in parallel, sending one ping per address.",
+            "Waits up to one second for a reply, with a two-second total deadline per ping.",
+            "",
+            "In an interactive terminal, updates a progress bar, checked count, and found count in place.",
+            "Shows the latest 10 responding IPs below the progress bar while scanning, then the full list when finished.",
+            "Uses colors unless NO_COLOR is set to a nonempty value.",
+            "When output is redirected, prints only responding IPs without progress or color codes.",
+            "Ctrl+C cancels the scan and stops active ping processes.",
+            "Reports ping execution errors and exits with a nonzero status if any checks failed.",
+            "",
+            "Does not scan TCP or UDP ports.",
+            "No replies do not prove network isolation."
+        ]
+    },
     "hashf": {
         "name": "hashf",
         "short_desc": "Monitorea y verifica hashes de archivos en un directorio.",
@@ -2488,6 +2511,20 @@
             "Checks run every 30 minutes by default. Use -t for minutes, -e for intervals such as 1s or 500ms, or -o for a single check.",
             "Logs events in UTC and saves JSON state in the current directory or the directory selected with -d.",
             "Use -s to print a systemd unit for local checks every second."
+        ]
+    },
+    "server-status": {
+        "name": "server-status",
+        "short_desc": "[en GitHub] [goinst #32] Reads a list of domains from a text file and prints a table of which are online or down.",
+        "detailed_desc": [
+            "Run server-status sites.txt. The file has one address per line: a host, https://host/path or tcp://host:port.",
+            "Optional: a service name after the address, [Brand] headers and # comments.",
+            "",
+            "Tries each address three times and checks unrelated sites at the same time, to tell a real outage from a problem in your own network.",
+            "Use -external to confirm failures from other countries. It sends those addresses to check-host.net, which publishes the results.",
+            "",
+            "This collection does not bundle the executable. Option 32 in goinst builds it and installs it at /opt/4rji/bin/server-status.",
+            "goinst uses the local checkout at ~/GitHub/server-status when present, then falls back to the GitHub repository, which is private."
         ]
     },
     "ezuri": {

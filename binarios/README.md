@@ -476,6 +476,7 @@ newprocess          Servicios - encuentra nuevos procesos en pantalla para ver q
 newprocess-hidedemo Demo educativa: planta un proceso señuelo oculto a ps/top (tecnica rootkit LD_PRELOAD) para probar el escaneo de newprocess. start/stop/status, -g esconde en todo el sistema (linux)
 newprocessMac       Servicios - version macOS de newprocess: nuevos procesos en pantalla, k mata, d detalles (exe, firma codesign, padres, hijos, sockets), q sale, con fzf selector con mouse, al inicio escanea procesos ocultos tipo rootkit (kill -0 a cada PID vs ps), -o omite el escaneo, registro en /var/log/newprocess.log con sudo o ~/Library/Logs/newprocess.log (mac)
 pingsw              Barrido de ping en /24, uso: pingsw 10.10.10, muestra hosts vivos
+vmips               Pings /24 IPv4 networks on Linux with live progress and colored results; prints only responding IPs when redirected.
 
 
 
@@ -904,6 +905,7 @@ art-monitor                [en GitHub] [goinst #28] Monitors local and remote Li
 diskflow                    [en GitHub] [goinst #29] Builds the Disk Flow Wails desktop app for benchmarking disk speed, IOPS and latency.
 webid                      [en binarios-go] [goinst #30] Shows a site's server, framework, CDN, HTTP headers, cookies and TLS certificate.
 portmon                    [en binarios-go] [goinst #31] Checks remote TCP ports without login and tracks Linux TCP and UDP sockets locally or over SSH.
+server-status              [en GitHub] [goinst #32] Reads a list of domains from a text file and prints a table of which are online or down.
 
 ###-Descontinuados
 gobuilder           Crea la estructura en main.go de un script, para go
