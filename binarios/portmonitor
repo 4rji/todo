@@ -9,6 +9,9 @@
 #   OPEN           something answered
 #   CLOSED         the host rejected it (ICMP port unreachable)
 #   OPEN|FILTERED  silence: open but not answering, or dropped by a firewall
+#
+# The [service] at the end is the usual one for that port (/etc/services, same as
+# "nc -v" shows), not what is really running there. tcp/udp if the names differ.
 
 usage() {
   echo ""
@@ -109,9 +112,27 @@ udp_check() {
   esac
 }
 
+# Prints " [name]", or nothing if the port isn't listed
+service_name() {
+  awk -v p="$1" '
+    $2 == p "/tcp" && !t { t = $1 }
+    $2 == p "/udp" && !u { u = $1 }
+    END {
+      if (t && u && t != u) print " [" t "/" u "]"
+      else if (t || u)      print " [" (t ? t : u) "]"
+    }' /etc/services 2>/dev/null
+}
+
+# Looked up once, same order as PORTS
+SERVICES=()
+for p in "${PORTS[@]}"; do
+  SERVICES+=("$(service_name "$p")")
+done
+
 while true; do
   for h in "${HOSTS[@]}"; do
-    for p in "${PORTS[@]}"; do
+    for i in "${!PORTS[@]}"; do
+      p="${PORTS[$i]}"
       # UDP runs in the background while TCP is checked, so a line takes TIMEOUT at most
       # (more for names with several IPs: nc tries them one by one)
       exec 4< <(udp_check "$h" "$p" 2>/dev/null)
@@ -130,8 +151,8 @@ while true; do
         *)      udp_color="$YELLOW" ;;
       esac
 
-      printf "  [%s] ${CYAN}TCP${RESET} ${tcp_color}%-6s${RESET}  ${MAGENTA}UDP${RESET} ${udp_color}%-13s${RESET}  %s\n" \
-        "$(date '+%H:%M:%S')" "$tcp" "$udp" "$h:$p"
+      printf "  [%s] ${CYAN}TCP${RESET} ${tcp_color}%-6s${RESET}  ${MAGENTA}UDP${RESET} ${udp_color}%-13s${RESET}  %s${CYAN}%s${RESET}\n" \
+        "$(date '+%H:%M:%S')" "$tcp" "$udp" "$h:$p" "${SERVICES[$i]}"
     done
   done
   # Blank line between rounds when there's more than one check
