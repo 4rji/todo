@@ -476,7 +476,7 @@ newprocess          Servicios - encuentra nuevos procesos en pantalla para ver q
 newprocess-hidedemo Demo educativa: planta un proceso señuelo oculto a ps/top (tecnica rootkit LD_PRELOAD) para probar el escaneo de newprocess. start/stop/status, -g esconde en todo el sistema (linux)
 newprocessMac       Servicios - version macOS de newprocess: nuevos procesos en pantalla, k mata, d detalles (exe, firma codesign, padres, hijos, sockets), q sale, con fzf selector con mouse, al inicio escanea procesos ocultos tipo rootkit (kill -0 a cada PID vs ps), -o omite el escaneo, registro en /var/log/newprocess.log con sudo o ~/Library/Logs/newprocess.log (mac)
 pingsw              Barrido de ping en /24, uso: pingsw 10.10.10, muestra hosts vivos
-vmips               Pings /24 IPv4 networks on Linux/macOS with live progress and colored results; prints only responding IPs when redirected. Sin argumentos muestra un menu con las redes detectadas y la opcion de todos los rangos privados; vmips 192.168.44 revisa esa red, vmips 192.168 todo 192.168.x.x (~7 min), vmips 172.16-31 varios rangos seguidos
+vmips               Pings IPv4 networks on Linux/macOS with live progress and colored results; prints only responding IPs when redirected. Sin argumentos muestra un menu con las redes detectadas a su tamaño real (interfaces, rutas, tabla ARP) y la opcion de todos los rangos privados; vmips 192.168.44 revisa esa red (~1 s), vmips 10.0.5.0/26 cualquier CIDR, vmips eth0 la red de una interfaz, vmips 192.168 todo 192.168.x.x (~5 min), vmips 172.16-31 varios rangos seguidos, vmips -a las redes cercanas sin preguntar, vmips -n lo que ya esta en la tabla ARP sin escanear. Tambien lista hosts que bloquean ping pero responden ARP
 
 
 
