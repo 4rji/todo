@@ -52,15 +52,40 @@ else
 fi
 
 interactive=0
-cyan='' green='' dim='' reset=''
+title='' head='' key='' green='' yellow='' red='' dim='' reset=''
+bar_colors=('')
+bar_full='#' bar_empty='-' mark='+'
 if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then
     interactive=1
     if [[ -z "${NO_COLOR:-}" ]]; then
-        cyan=$'\033[36m'
-        green=$'\033[32m'
-        dim=$'\033[90m'
         reset=$'\033[0m'
+        if [[ "$TERM" == *256color* || -n "${COLORTERM:-}" ]]; then
+            title=$'\033[1;38;5;81m'
+            head=$'\033[1;38;5;111m'
+            key=$'\033[1;38;5;177m'
+            green=$'\033[38;5;114m'
+            yellow=$'\033[38;5;221m'
+            red=$'\033[1;38;5;203m'
+            dim=$'\033[38;5;245m'
+            # The progress bar fades from violet through blue to green.
+            bar_colors=()
+            for code in 141 105 69 75 81 80 79 78 114 120; do
+                bar_colors[${#bar_colors[@]}]=$'\033[38;5;'"${code}m"
+            done
+        else
+            title=$'\033[1;36m'
+            head=$'\033[1;34m'
+            key=$'\033[1;35m'
+            green=$'\033[32m'
+            yellow=$'\033[33m'
+            red=$'\033[1;31m'
+            dim=$'\033[90m'
+            bar_colors=($'\033[36m')
+        fi
     fi
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+        *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) bar_full='━' bar_empty='─' mark='●' ;;
+    esac
 fi
 
 octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -234,7 +259,7 @@ show_known() {
     while read -r ip mac; do
         any=1
         if (( interactive )); then
-            printf '%s  + %-15s%s  %s%s%s\n' "$green" "$ip" "$reset" "$dim" "$mac" "$reset"
+            printf '  %s%s %-15s%s  %s%s%s\n' "$green" "$mark" "$ip" "$reset" "$dim" "$mac" "$reset"
         else
             printf '%s\n' "$ip"
         fi
@@ -313,7 +338,7 @@ choose_networks() {
     local -a options choices big_nets big_notes wides
     options=() big_nets=() big_notes=() wides=()
 
-    printf '%sWhich networks do you want to scan?%s\n' "$cyan" "$reset"
+    printf '%sWhich networks do you want to scan?%s\n' "$title" "$reset"
     while read -r kind net iface count; do
         [[ "$iface" != - ]] || iface=''
         case "$kind" in
@@ -336,23 +361,24 @@ choose_networks() {
             hidden=$(( hidden + 1 ))
             continue
         fi
-        (( nearby > 0 )) || printf '\nNearby (a few seconds each):\n'
+        (( nearby > 0 )) || printf '\n%sNearby%s %s(a few seconds each)%s\n' \
+            "$head" "$reset" "$dim" "$reset"
         options[$nearby]="$net"
         nearby=$(( nearby + 1 ))
         printf '  %s%2d)%s %-18s %-10s %s%s%s\n' \
-            "$green" "$nearby" "$reset" "$net" "$iface" "$dim" "$note" "$reset"
+            "$key" "$nearby" "$reset" "$net" "$iface" "$dim" "$note" "$reset"
     done < <(detect_networks)
     if (( hidden > 0 )); then
         printf '%s      (%d more not shown)%s\n' "$dim" "$hidden" "$reset"
     fi
     if (( nearby > 0 )); then
-        printf '  %s a)%s all of the above\n' "$green" "$reset"
+        printf '  %s a)%s all of the above\n' "$key" "$reset"
     fi
 
-    printf '\nWhole networks:\n'
+    printf '\n%sWhole networks%s\n' "$head" "$reset"
     for (( count=0; count<${#big_nets[@]}; count++ )); do
         options[${#options[@]}]="${big_nets[$count]}"
-        printf '  %s%2d)%s %-18s %s%s%s\n' "$green" "${#options[@]}" "$reset" \
+        printf '  %s%2d)%s %-18s %s%s%s\n' "$key" "${#options[@]}" "$reset" \
             "${big_nets[$count]}" "$dim" "${big_notes[$count]}" "$reset"
     done
     eta 65024
@@ -362,33 +388,33 @@ choose_networks() {
     for net in "${wides[@]}"; do
         [[ "$listed" != *" $net "* ]] || continue
         options[${#options[@]}]="$net"
-        printf '  %s%2d)%s %-18s %s%s%s\n' "$green" "${#options[@]}" "$reset" \
+        printf '  %s%2d)%s %-18s %s%s%s\n' "$key" "${#options[@]}" "$reset" \
             "$net" "$dim" "$eta_str" "$reset"
     done
 
-    printf '\nAll private ranges:\n'
+    printf '\n%sAll private ranges%s\n' "$head" "$reset"
     options[${#options[@]}]='172.16-31'
     eta $(( 16 * 65024 ))
-    printf '  %s%2d)%s %-26s %s%s%s\n' "$green" "${#options[@]}" "$reset" \
+    printf '  %s%2d)%s %-26s %s%s%s\n' "$key" "${#options[@]}" "$reset" \
         '172.16.x.x to 172.31.x.x' "$dim" "$eta_str" "$reset"
     options[${#options[@]}]='10.0-255'
     eta $(( 256 * 65024 ))
-    printf '  %s%2d)%s %-26s %s%s%s\n' "$green" "${#options[@]}" "$reset" \
+    printf '  %s%2d)%s %-26s %s%s%s\n' "$key" "${#options[@]}" "$reset" \
         '10.0.x.x to 10.255.x.x' "$dim" "$eta_str" "$reset"
     eta $(( 273 * 65024 ))
-    printf '  %s p)%s %-26s %s%s%s\n' "$green" "$reset" \
+    printf '  %s p)%s %-26s %s%s%s\n' "$key" "$reset" \
         'both, plus 192.168.x.x' "$dim" "$eta_str" "$reset"
 
-    printf '\nWithout scanning:\n'
-    printf '  %s n)%s hosts already in the ARP table\n' "$green" "$reset"
+    printf '\n%sWithout scanning%s\n' "$head" "$reset"
+    printf '  %s n)%s hosts already in the ARP table\n' "$key" "$reset"
 
     printf '\nChoose one or more (e.g. 1 3), type a network (10.0.5, 10.0, 10.0-20,\n'
     printf '10.0.5.0/26) or an interface, or q to quit.\n'
     while :; do
         if (( nearby > 0 )); then
-            printf 'Networks [a]: '
+            printf '%sNetworks%s [a]: ' "$title" "$reset"
         else
-            printf 'Networks: '
+            printf '%sNetworks%s: ' "$title" "$reset"
         fi
         read -r answer || { printf '\n'; exit 1; }
         read -r -a choices <<< "${answer//,/ }"
@@ -467,22 +493,29 @@ pending_ips=()
 
 render() {
     (( interactive )) || return 0
-    local state="$1" final="$2" filled empty bar rest start i
+    local state="$1" final="$2" filled empty bar='' rest start i color
     filled=$(( checked * 20 / total ))
     empty=$(( 20 - filled ))
-    printf -v bar '%*s' "$filled" ''
+    for (( i=0; i<filled; i++ )); do
+        bar+="${bar_colors[$(( i * ${#bar_colors[@]} / 20 ))]}$bar_full"
+    done
     printf -v rest '%*s' "$empty" ''
-    bar=${bar// /#}
-    rest=${rest// /-}
+    rest=${rest// /$bar_empty}
+    case "$state" in
+        Finished) color=$green ;;
+        Scanning) color=$yellow ;;
+        *) color=$red ;;
+    esac
 
     if (( rendered_lines > 0 )); then
         printf '\033[%dA\r\033[J' "$rendered_lines"
     fi
-    printf '%svmips%s | %s | %s\n' "$cyan" "$reset" "$state" "$label"
-    printf '%s[%s%s]%s %3d%% %d/%d | Found: %d\n' \
-        "$cyan" "$bar" "$rest" "$reset" "$(( checked * 100 / total ))" \
-        "$checked" "$total" "$found"
-    printf 'Responding IPs:\n'
+    printf '%svmips%s %s|%s %s%s%s %s|%s %s\n' "$title" "$reset" "$dim" "$reset" \
+        "$color" "$state" "$reset" "$dim" "$reset" "$label"
+    printf '%s%s%s%s %s%3d%%%s %s%d/%d |%s Found: %s%d%s\n' \
+        "$bar" "$dim" "$rest" "$reset" "$color" "$(( checked * 100 / total ))" "$reset" \
+        "$dim" "$checked" "$total" "$reset" "$green" "$found" "$reset"
+    printf '%sResponding IPs%s\n' "$head" "$reset"
     rendered_lines=3
 
     start=0
@@ -497,7 +530,10 @@ render() {
         rendered_lines=$(( rendered_lines + 1 ))
     else
         for (( i=start; i<found; i++ )); do
-            printf '%s  + %-15s%s %s%s%s\n' "$green" "${found_ips[$i]}" "$reset" \
+            # Hosts that only answered ARP stand out in yellow.
+            color=$green
+            [[ "${found_notes[$i]}" != *'no ping'* ]] || color=$yellow
+            printf '  %s%s %-15s%s %s%s%s\n' "$color" "$mark" "${found_ips[$i]}" "$reset" \
                 "$dim" "${found_notes[$i]}" "$reset"
             rendered_lines=$(( rendered_lines + 1 ))
         done
