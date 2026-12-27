@@ -3,6 +3,12 @@
 # Usage:
 #   portmonitor <host> <port1> [port2 ...]
 #   portmonitor <file> <port1> [port2 ...]   (file: one IP/host per line, # for comments)
+#
+# Each port is checked on TCP and UDP, both results on the same line.
+# UDP has no handshake, so it has three states:
+#   OPEN           something answered
+#   CLOSED         the host rejected it (ICMP port unreachable)
+#   OPEN|FILTERED  silence: open but not answering, or dropped by a firewall
 
 usage() {
   echo ""
@@ -22,7 +28,11 @@ TARGET="$1"
 shift
 PORTS=("$@")
 INTERVAL=5   # seconds between rounds
-TIMEOUT=2    # nc connect timeout, so a filtered host doesn't stall the loop
+TIMEOUT=2    # TCP connect / UDP reply timeout, so a filtered host doesn't stall the loop
+
+# On macOS -w doesn't limit the connect (it hangs ~75s on filtered hosts), -G does
+NC=(nc -z -w "$TIMEOUT")
+[ "$(uname)" = "Darwin" ] && NC+=(-G "$TIMEOUT")
 
 for p in "${PORTS[@]}"; do
   if ! [[ "$p" =~ ^[0-9]+$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
@@ -53,19 +63,75 @@ echo -e "  \033[1;33mMonitoring ${#HOSTS[@]} host(s) on port(s) ${PORTS[*]} ever
 if [ -f "$TARGET" ]; then
   echo -e "  \033[1;33mHosts from $TARGET: ${HOSTS[*]}\033[0m"
 fi
-echo -e "  \033[1;36mnc -z -w $TIMEOUT <host> <port> >/dev/null 2>&1\033[0m"
+echo -e "  \033[1;36mTCP: ${NC[*]} <host> <port>   UDP: probe to /dev/udp/<host>/<port>, wait ${TIMEOUT}s for a reply\033[0m"
 echo ""
 
 TOTAL=$(( ${#HOSTS[@]} * ${#PORTS[@]} ))
 
+GREEN='\033[1;32m'
+RED='\033[1;31m'
+YELLOW='\033[1;33m'
+CYAN='\033[1;36m'
+MAGENTA='\033[1;35m'
+RESET='\033[0m'
+
+ZEROS=$(printf '\\0%.0s' {1..47})
+
+# These services ignore junk, so they get a valid request; other ports get one byte
+udp_payload() {
+  case "$1" in
+    53)   printf '\022\064\001\0\0\001\0\0\0\0\0\0\0\0\002\0\001' ;;  # NS query for "."
+    123)  printf "\\043$ZEROS" ;;                                       # NTPv4 client request
+    1194) printf '\070portmon1\0\0\0\0\0' ;;                         # OpenVPN client reset
+    *)    printf 'x' ;;
+  esac
+}
+
+# Not "nc -zu": it reports success even on closed ports (macOS).
+# dd exit code: 0 = got a reply, 143 = killed by the timeout, other = rejected
+udp_check() {
+  local pid rc
+  {
+    udp_payload "$2" >&3
+    dd bs=2048 count=1 <&3 >/dev/null &
+    pid=$!
+    # Send again after 1s: a single lost packet shouldn't look like a state change
+    ( sleep 1; udp_payload "$2" >&3; sleep $((TIMEOUT - 1)); kill "$pid" ) >/dev/null &
+    wait "$pid"
+    rc=$?
+    kill "$!"
+  } 3<>"/dev/udp/$1/$2" || rc=${rc:-1}
+
+  case "$rc" in
+    0)   echo "OPEN" ;;
+    143) echo "OPEN|FILTERED" ;;
+    *)   echo "CLOSED" ;;
+  esac
+}
+
 while true; do
   for h in "${HOSTS[@]}"; do
     for p in "${PORTS[@]}"; do
-      if nc -z -w "$TIMEOUT" "$h" "$p" >/dev/null 2>&1; then
-        echo -e "  [$(date '+%H:%M:%S')] \033[1;32mOPEN  \033[0m $h:$p"
+      # UDP runs in the background while TCP is checked, so a line takes TIMEOUT at most
+      # (more for names with several IPs: nc tries them one by one)
+      exec 4< <(udp_check "$h" "$p" 2>/dev/null)
+
+      if "${NC[@]}" "$h" "$p" >/dev/null 2>&1; then
+        tcp="OPEN";   tcp_color="$GREEN"
       else
-        echo -e "  [$(date '+%H:%M:%S')] \033[1;31mCLOSED\033[0m $h:$p"
+        tcp="CLOSED"; tcp_color="$RED"
       fi
+
+      read -r udp <&4
+      exec 4<&-
+      case "$udp" in
+        OPEN)   udp_color="$GREEN" ;;
+        CLOSED) udp_color="$RED" ;;
+        *)      udp_color="$YELLOW" ;;
+      esac
+
+      printf "  [%s] ${CYAN}TCP${RESET} ${tcp_color}%-6s${RESET}  ${MAGENTA}UDP${RESET} ${udp_color}%-13s${RESET}  %s\n" \
+        "$(date '+%H:%M:%S')" "$tcp" "$udp" "$h:$p"
     done
   done
   # Blank line between rounds when there's more than one check
