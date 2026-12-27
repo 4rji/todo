@@ -2534,6 +2534,19 @@
             "goinst uses the local checkout at ~/GitHub/server-status when present, then falls back to the GitHub repository, which is private."
         ]
     },
+    "portmonitor": {
+        "name": "portmonitor",
+        "short_desc": "[en binarios-go] [goinst #33] Watches TCP and UDP ports on one host or a file of hosts and flags state changes.",
+        "detailed_desc": [
+            "Run portmonitor 10.0.0.5 22 80 443 or portmonitor ips.txt 22 80. Ports can be single numbers, comma lists or ranges such as 8000-8010.",
+            "Checks every port on TCP and UDP without signing in and marks any state that changed since the previous round.",
+            "",
+            "Rounds run every 5 seconds by default. Use -i for the interval, -t for the timeout, -once for a single round, and -tcp or -udp for one protocol.",
+            "UDP ports that stay silent show as OPEN|FILTERED, because UDP cannot tell an open quiet port from a dropped packet.",
+            "",
+            "This collection does not bundle the executable. Option 33 in goinst downloads the source from GitHub, builds it and installs it at /opt/4rji/bin/portmonitor."
+        ]
+    },
     "ezuri": {
         "name": "ezuri",
         "short_desc": "[en binarios-go] Fork of the Ezuri runtime crypter for Linux ELF files.",

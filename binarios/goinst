@@ -46,6 +46,7 @@ add_tool diskflow 'App de escritorio Wails. Mide velocidad de lectura y escritur
 add_tool webid 'Identifica cómo se presenta un sitio web: servidor, framework, CDN, cabeceras, cookies y certificado TLS, en tablas de color.' 'Identify how a website presents itself: server, framework, CDN, headers, cookies, and TLS certificate, in color tables.'
 add_tool portmon 'Registra en UTC aperturas y cierres TCP/UDP y tiempos de arranque en Linux, en local o por SSH.' 'Track TCP/UDP changes and boot times in UTC on Linux hosts, locally or over SSH.'
 add_tool server-status 'Lee una lista de dominios y muestra en una tabla cuáles están online o caídos.' 'Read a list of domains and show in a table which are online or down.'
+add_tool portmonitor 'Vigila puertos TCP y UDP de uno o varios hosts y marca cada cambio de estado.' 'Watch TCP and UDP ports on one or many hosts and flag every state change.'
 
 msg() {
     if [[ $language == es ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi
