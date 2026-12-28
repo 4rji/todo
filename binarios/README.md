@@ -52,7 +52,7 @@ ttyinicio           Crea mensaje de inicio de tty para ver la ip del servidor de
 ###------linux
 exiftoolinst        Installs exiftool-webtool and its metadata cleaning dependencies as a systemd service on Debian.
 markdowninst        Installs Markdown Converter as a systemd service on Debian/Ubuntu with optional local Whisper transcription.
-cafe                Keeps the system awake until stopped or a task finishes, installing caffeinate locally on Linux if missing.
+cafe                Keeps the system awake until stopped or a task finishes: caffeinate on macOS, systemd-inhibit on headless Linux, caffeinate built locally on other Linux if missing.
 quartz              Script para manejar obsidian y quartz
 searchip            Busca una IP en toda la maquina para ver si se utilizo alguna vez
 frpinst             Instala frp y descarga dotfiles

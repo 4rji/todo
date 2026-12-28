@@ -6,8 +6,10 @@ help() {
 Uso: cafe [opciones] [-- comando argumentos...]
 
 Mantiene la computadora despierta hasta Ctrl+C o hasta terminar la tarea.
-Usa caffeinate -dimsu en macOS y -dims en Linux (sin limite implicito de -u).
-Requiere caffeinate compatible con las opciones de macOS.
+Detecta el sistema y elige el metodo:
+  macOS                          caffeinate -dimsu
+  Linux con systemd sin grafico  systemd-inhibit (no instala nada)
+  Otros Linux                    caffeinate -dims (sin limite implicito de -u)
 
   -h, --help          Muestra esta ayuda.
   -p, --process PROC  Espera un PID o nombre exacto de proceso existente.
@@ -28,8 +30,10 @@ Ejemplos:
   cafe -- rsync -av origen/ destino/
 
 En macOS busca tambien /usr/bin/caffeinate, incluido con el sistema.
-En Linux requiere una implementacion compatible de caffeinate en PATH.
-Si falta caffeinate en Linux, lo compila e instala en ~/.local/bin.
+Con systemd-inhibit puede pedir sudo por SSH; el comando de -- corre igual
+con tu usuario, no como root. Ahi -s no cambia nada: no hay pantalla.
+En Linux con entorno grafico, o sin systemd, usa caffeinate del PATH.
+Si falta, lo compila e instala en ~/.local/bin.
 Requiere curl, cc, pkg-config y los headers de dbus-1; no instala systemd.
 Si faltan los headers, intenta instalarlos (puede pedir sudo).
 No cambia la configuracion permanente de energia ni evita cerrar la tapa.
@@ -73,6 +77,36 @@ if [[ -n $process ]]; then
         pid=$matches
     fi
     kill -0 "$pid" 2>/dev/null || die "El PID $pid no existe o no es accesible por tu usuario."
+fi
+
+# En servidores systemd-inhibit toma el mismo bloqueo de logind que caffeinate.
+# Con entorno grafico se sigue usando caffeinate, que ademas frena el protector de pantalla.
+if [[ $(uname -s) == Linux && -d /run/systemd/system && -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] &&
+    command -v systemd-inhibit >/dev/null 2>&1; then
+    lock=(systemd-inhibit --what=idle:sleep --who=cafe '--why=Mantener despierta la computadora')
+    use_sudo=0
+    # Por SSH polkit exige autenticacion; con stdin en /dev/null falla sin preguntar.
+    if ! "${lock[@]}" true </dev/null >/dev/null 2>&1; then
+        ((EUID != 0)) || die 'systemd-inhibit no pudo tomar el bloqueo de suspension.'
+        command -v sudo >/dev/null 2>&1 || die 'Falta sudo para tomar el bloqueo de suspension.'
+        info 'El bloqueo necesita permisos de administrador; usando sudo.'
+        lock=(sudo "${lock[@]}")
+        use_sudo=1
+    fi
+    # Mira /proc y no kill -0, que falla con procesos de otro usuario.
+    wait_pid='while [[ -d /proc/$1 ]] && (($2 == 0 || SECONDS < $2)); do sleep 1; done'
+    info 'Manteniendo la computadora despierta con systemd-inhibit. Ctrl+C para detener.'
+    if (($#)); then
+        [[ $use_sudo == 1 ]] || exec "${lock[@]}" "$@"
+        # Root solo sostiene el bloqueo, atado a este PID; el comando corre como el usuario.
+        sudo -b "${lock[@]:1}" bash -c "$wait_pid" cafe "$$" 0
+        exec "$@"
+    elif [[ -n $pid ]]; then
+        exec "${lock[@]}" bash -c "$wait_pid" cafe "$pid" "$duration"
+    elif [[ $duration != 0 ]]; then
+        exec "${lock[@]}" sleep "$duration"
+    fi
+    exec "${lock[@]}" sleep infinity
 fi
 
 backend=$(command -v caffeinate || true)
