@@ -60,6 +60,10 @@ function gestionar_vms {
         case $action in
             1)
                 echo -e "\033[31msudo virsh console $selected_vm\033[0m"
+                echo ""
+                echo -e "\033[33mSi la consola no responde, ejecuta esto dentro de la VM:\033[0m"
+                echo -e "\033[32msudo systemctl enable --now serial-getty@ttyS0.service\033[0m"
+                echo ""
                 sudo virsh console "$selected_vm"
                 ;;
             2)
