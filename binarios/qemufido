@@ -1,0 +1,429 @@
+#!/usr/bin/env bash
+# Usage: qemufido [-l | -d] (no arguments opens the menu)
+#   -l   Headless lab for SSH and automation
+#   -d   Xfce desktop with Chromium and Firefox ESR
+# Stop the VM before switching modes. Both share the disk and CanoKey.
+#   qemufido up                      build, create, start and make keys
+#   qemufido build|create|start|keygen|stop|status|destroy
+#   qemufido ssh [command...]        shell in the VM as "tester"
+#   qemufido device-ssh <user@host> [ed25519|ecdsa] [command...]
+#
+# Runs a Debian 13 VM with an emulated CanoKey FIDO2 authenticator attached,
+# so FIDO2 (sk-*) SSH keys can be made and used without a hardware key. See
+# README.md and https://www.qemu.org/docs/master/system/devices/canokey.html
+set -euo pipefail
+umask 077
+mode=headless
+cyan= green= red= reset=
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+    cyan=$'\033[1;36m'; green=$'\033[1;32m'; red=$'\033[1;31m'; reset=$'\033[0m'
+fi
+
+DIR="${CANOKEY_VM_DIR:-$HOME/.local/share/canokey-vm}"
+QEMU_VERSION="${QEMU_VERSION:-11.1.4}"
+CANOKEY_QEMU_REF="${CANOKEY_QEMU_REF:-b42f764e08e2eeb1388169805031fe582fd7482f}"
+DEBIAN_URL="${DEBIAN_URL:-https://cloud.debian.org/images/cloud/trixie/latest}"
+SSH_PORT="${SSH_PORT:-2222}"
+VM_MEM="${VM_MEM:-4096}"
+VM_CPUS="${VM_CPUS:-2}"
+JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+
+PREFIX="$DIR/prefix"
+QEMU="$DIR/qemu"
+VM="$DIR/vm"
+
+case "$(uname -m)" in
+    arm64|aarch64) ARCH=aarch64; DEBIAN_ARCH=arm64 ;;
+    x86_64|amd64) ARCH=x86_64; DEBIAN_ARCH=amd64 ;;
+    *) echo "error: unsupported host architecture $(uname -m)" >&2; exit 1 ;;
+esac
+OS="$(uname -s)"
+DEBIAN_IMAGE="debian-13-generic-$DEBIAN_ARCH.qcow2"
+
+usage() {
+    sed -n '2,9s/^# \{0,1\}//p' "$0"
+    exit "${1:-2}"
+}
+
+die() {
+    echo "${red}Error:${reset} $*" >&2
+    exit 1
+}
+
+log() {
+    echo "${green}==>${reset} $*"
+}
+
+need() {
+    local missing="" cmd
+    for cmd in "$@"; do
+        command -v "$cmd" >/dev/null || missing="$missing $cmd"
+    done
+    [ -z "$missing" ] && return
+    if [ "$OS" = Darwin ]; then
+        die "missing:$missing (brew install cmake ninja pkgconf glib pixman libslirp)"
+    fi
+    die "missing:$missing (apt install build-essential cmake ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libslirp-dev git curl xz-utils genisoimage)"
+}
+
+# guest_ssh [-t] [command...]
+guest_ssh() {
+    local tty=-T
+    if [ "${1:-}" = -t ]; then
+        tty=-t
+        shift
+    fi
+    ssh -q $tty -i "$VM/host_to_guest" -p "$SSH_PORT" \
+        -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$VM/known_hosts" \
+        -o ConnectTimeout=5 tester@127.0.0.1 "$@"
+}
+
+running() {
+    [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null
+}
+
+cmd_build() {
+    local gui=gtk
+    [ "$OS" != Darwin ] || gui=cocoa
+    if [ -x "$QEMU/bin/qemu-system-$ARCH" ] &&
+        { [ "$mode" = headless ] || "$QEMU/bin/qemu-system-$ARCH" -display help | grep -w "$gui" >/dev/null; } &&
+        "$QEMU/bin/qemu-system-$ARCH" -device help | grep '"canokey"' >/dev/null; then
+        log "QEMU with CanoKey already built in $QEMU"
+        return
+    fi
+    if [ "$mode" = desktop ] && [ "$gui" = gtk ]; then
+        pkg-config --exists gtk+-3.0 || die "Install pkg-config and GTK 3 development files (Debian: libgtk-3-dev)"
+    fi
+    local gui_flag=""
+    if [ "$mode" = desktop ]; then gui_flag="--enable-$gui"; fi
+    need git cmake make cc pkg-config ninja python3 curl xz
+    mkdir -p "$DIR"
+
+    # tf-psa-crypto generates sources with jsonschema and jinja2
+    if [ ! -x "$DIR/venv/bin/python3" ]; then
+        log "Creating python venv for the canokey-qemu build"
+        python3 -m venv "$DIR/venv"
+        "$DIR/venv/bin/pip" -q install jsonschema jinja2
+    fi
+
+    log "Building libcanokey-qemu $CANOKEY_QEMU_REF"
+    if [ ! -d "$DIR/canokey-qemu" ]; then
+        git clone -q https://github.com/canokeys/canokey-qemu "$DIR/canokey-qemu"
+    fi
+    git -C "$DIR/canokey-qemu" checkout -q "$CANOKEY_QEMU_REF"
+    git -C "$DIR/canokey-qemu" submodule -q update --init --recursive
+    {
+        cmake -S "$DIR/canokey-qemu" -B "$DIR/canokey-qemu/build" \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release \
+            -DPython3_EXECUTABLE="$DIR/venv/bin/python3" &&
+            PATH="$DIR/venv/bin:$PATH" cmake --build "$DIR/canokey-qemu/build" -j "$JOBS" &&
+            cmake --install "$DIR/canokey-qemu/build"
+    } >"$DIR/canokey-qemu-build.log" 2>&1 ||
+        die "libcanokey-qemu build failed, see $DIR/canokey-qemu-build.log"
+    # "-l:libfoo.a" is GNU ld only; a full path links everywhere
+    # shellcheck disable=SC2016  # ${libdir} is for pkg-config
+    sed -i.orig 's|-l:libtfpsacrypto.a|${libdir}/libtfpsacrypto.a|' \
+        "$PREFIX/lib/pkgconfig/canokey-qemu.pc"
+
+    log "Building QEMU $QEMU_VERSION with CanoKey (takes a few minutes)"
+    local src="$DIR/qemu-$QEMU_VERSION"
+    if [ ! -d "$src" ]; then
+        curl -fL# "https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz" -o "$src.tar.xz"
+        tar -xJf "$src.tar.xz" -C "$DIR"
+        rm -f "$src.tar.xz"
+    fi
+    (
+        cd "$src"
+        export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+        ./configure --prefix="$QEMU" --target-list="$ARCH-softmmu" --disable-pvg ${gui_flag:+"$gui_flag"} \
+            --enable-canokey --enable-slirp --disable-docs --disable-werror \
+            >"$DIR/qemu-configure.log" 2>&1 ||
+            die "QEMU configure failed, see $DIR/qemu-configure.log"
+        make -j "$JOBS" >"$DIR/qemu-build.log" 2>&1 ||
+            die "QEMU build failed, see $DIR/qemu-build.log"
+        make install >/dev/null 2>&1
+    )
+    "$QEMU/bin/qemu-system-$ARCH" -device help | grep '"canokey"' >/dev/null ||
+        die "QEMU was built without the canokey device"
+    log "Built $QEMU/bin/qemu-system-$ARCH"
+}
+
+make_seed_iso() {
+    rm -f "$VM/seed.iso"
+    if [ "$OS" = Darwin ]; then
+        hdiutil makehybrid -quiet -iso -joliet -default-volume-name cidata \
+            -o "$VM/seed.iso" "$VM/seed"
+    elif command -v cloud-localds >/dev/null; then
+        cloud-localds "$VM/seed.iso" "$VM/seed/user-data" "$VM/seed/meta-data"
+    elif command -v genisoimage >/dev/null; then
+        genisoimage -quiet -output "$VM/seed.iso" -volid cidata -joliet -rock "$VM/seed"
+    elif command -v xorriso >/dev/null; then
+        xorriso -as mkisofs -quiet -output "$VM/seed.iso" -volid cidata -joliet -rock "$VM/seed"
+    else
+        die "need cloud-localds, genisoimage or xorriso to make the cloud-init seed"
+    fi
+}
+
+cmd_create() {
+    if [ -f "$VM/disk.qcow2" ]; then
+        log "VM already exists in $VM"
+        return
+    fi
+    [ -x "$QEMU/bin/qemu-img" ] || die "run '$0 build' first"
+    need curl ssh-keygen
+    mkdir -p "$VM/seed"
+
+    log "Downloading $DEBIAN_IMAGE"
+    curl -fL# "$DEBIAN_URL/$DEBIAN_IMAGE" -o "$VM/$DEBIAN_IMAGE"
+    curl -fsSL "$DEBIAN_URL/SHA512SUMS" -o "$VM/SHA512SUMS"
+    local sha512="shasum -a 512"
+    command -v sha512sum >/dev/null && sha512="sha512sum"
+    (cd "$VM" && grep " $DEBIAN_IMAGE\$" SHA512SUMS | $sha512 -c -) ||
+        die "$DEBIAN_IMAGE checksum mismatch"
+
+    if [ "$ARCH" = aarch64 ]; then
+        dd if=/dev/zero of="$VM/efivars.fd" bs=1048576 count=64 2>/dev/null
+    fi
+
+    [ -f "$VM/host_to_guest" ] || ssh-keygen -q -t ed25519 -N '' -C canokey-vm-access -f "$VM/host_to_guest"
+    cat >"$VM/seed/meta-data" <<EOF
+instance-id: canokey-vm
+local-hostname: canokey-vm
+EOF
+    cat >"$VM/seed/user-data" <<EOF
+#cloud-config
+users:
+  - name: tester
+    groups: [sudo]
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys:
+      - $(cat "$VM/host_to_guest.pub")
+write_files:
+  - path: /etc/udev/rules.d/70-canokey.rules
+    content: |
+      # Let tester open the CanoKey's FIDO hidraw node
+      KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="20a0", ATTRS{idProduct}=="42d4", MODE="0666"
+package_update: true
+runcmd:
+  - [sh, -c, "DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-client fido2-tools usbutils"]
+  - [udevadm, control, --reload-rules]
+  - [udevadm, trigger, --subsystem-match=hidraw]
+  - [touch, /var/lib/cloud/instance/canokey-ready]
+EOF
+    make_seed_iso
+    "$QEMU/bin/qemu-img" create -q -f qcow2 -F qcow2 -b "$DEBIAN_IMAGE" "$VM/disk.qcow2" 20G
+    log "Created VM in $VM"
+}
+
+setup_desktop() {
+    log "Preparing Xfce and browsers (first install may take several minutes)"
+    guest_ssh sudo bash -se <<'GUEST'
+export DEBIAN_FRONTEND=noninteractive
+if [ ! -f /var/lib/qemufido-desktop ]; then
+    # Only start the display manager on explicit desktop launches.
+    systemctl set-default multi-user.target
+    mkdir -p /etc/lightdm/lightdm.conf.d
+    cat >/etc/lightdm/lightdm.conf.d/90-qemufido.conf <<'CONF'
+[Seat:*]
+autologin-user=tester
+autologin-user-timeout=0
+user-session=xfce
+CONF
+    apt-get update
+    apt-get install -y --no-install-recommends xserver-xorg xserver-xorg-input-libinput \
+        lightdm lightdm-gtk-greeter dbus-x11 xfce4 xfce4-terminal chromium firefox-esr fonts-dejavu-core
+    touch /var/lib/qemufido-desktop
+fi
+systemctl start lightdm
+GUEST
+}
+
+current_mode() {
+    cat "$VM/mode" 2>/dev/null || echo headless
+}
+
+cmd_start() {
+    if running; then
+        [ "$(current_mode)" = "$mode" ] || die "Save your work and run 'qemufido stop' before switching modes"
+        log "VM already running"
+        if [ "$mode" = desktop ]; then setup_desktop; fi
+        return
+    fi
+    [ -f "$VM/disk.qcow2" ] || die "run '$0 create' first"
+
+    local accel=tcg cpu=max
+    if [ "$OS" = Darwin ]; then
+        accel=hvf; cpu=host
+    elif [ -w /dev/kvm ]; then
+        accel=kvm; cpu=host
+    else
+        echo "warning: /dev/kvm not usable, falling back to slow emulation" >&2
+    fi
+
+    local -a machine
+    if [ "$ARCH" = aarch64 ]; then
+        machine=(-machine "virt,accel=$accel"
+            -drive "if=pflash,format=raw,readonly=on,file=$QEMU/share/qemu/edk2-aarch64-code.fd"
+            -drive "if=pflash,format=raw,file=$VM/efivars.fd")
+    else
+        machine=(-machine "q35,accel=$accel")
+    fi
+
+    local display=none
+    local -a graphics=(-vga none)
+    if [ "$mode" = desktop ]; then
+        display=gtk
+        [ "$OS" != Darwin ] || display=cocoa
+        graphics+=(-device virtio-gpu-pci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0)
+    fi
+    log "Starting $mode VM (ssh on 127.0.0.1:$SSH_PORT)"
+    # The CanoKey keeps its state, including private keys, in canokey-file.
+    # The first start creates it, and logs a harmless littlefs "Corrupted dir
+    # pair" error while formatting it.
+    # Keep the OS disk ahead of the UEFI shell when the GPU changes PCI enumeration.
+    nohup "$QEMU/bin/qemu-system-$ARCH" "${machine[@]}" -cpu "$cpu" \
+        -smp "$VM_CPUS" -m "$VM_MEM" \
+        -drive "if=none,id=osdisk,format=qcow2,file=$VM/disk.qcow2" \
+        -device virtio-blk-pci,drive=osdisk,bootindex=1 \
+        -drive "if=virtio,format=raw,readonly=on,file=$VM/seed.iso" \
+        -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+        -device virtio-net-pci,netdev=n0 \
+        -device qemu-xhci,id=xhci \
+        -device "canokey,bus=xhci.0,file=$VM/canokey-file" \
+        "${graphics[@]}" -display "$display" -serial "file:$VM/console.log" \
+        -pidfile "$VM/qemu.pid" </dev/null >"$VM/qemu.log" 2>&1 &
+    local pid=$! i
+    for ((i=0; i<100; i++)); do
+        running && break
+        kill -0 "$pid" 2>/dev/null || die "QEMU failed, see $VM/qemu.log"
+        sleep 0.1
+    done
+    running || die "Missing QEMU PID, see $VM/qemu.log"
+    echo "$mode" >"$VM/mode"
+
+    log "Waiting for the VM to boot and install fido2-tools"
+    local _
+    for _ in $(seq 1 120); do
+        running || die "QEMU exited, see $VM/qemu.log"
+        if guest_ssh test -e /var/lib/cloud/instance/canokey-ready 2>/dev/null; then
+            guest_ssh fido2-token -L
+            if [ "$mode" = desktop ]; then setup_desktop; fi
+            return
+        fi
+        sleep 5
+    done
+    die "VM not ready after 10 minutes, see $VM/console.log"
+}
+
+cmd_keygen() {
+    running || die "VM is not running"
+    local type
+    for type in ed25519-sk ecdsa-sk; do
+        local key=".ssh/id_${type/-/_}"
+        if ! guest_ssh test -e "$key"; then
+            log "Making $type key on the CanoKey"
+            guest_ssh "ssh-keygen -q -t $type -N '' -C canokey-$type -f $key"
+        fi
+        guest_ssh cat "$key.pub" >"$DIR/id_${type/-/_}.pub"
+        ssh-keygen -lf "$DIR/id_${type/-/_}.pub"
+    done
+    log "Public keys copied to $DIR/id_ed25519_sk.pub and $DIR/id_ecdsa_sk.pub"
+}
+
+cmd_ssh() {
+    running || die "VM is not running"
+    if [ $# -eq 0 ]; then
+        guest_ssh -t
+    else
+        guest_ssh "$@"
+    fi
+}
+
+cmd_device_ssh() {
+    [ $# -ge 1 ] || usage
+    local target="$1" type=ed25519
+    shift
+    case "${1:-}" in
+        ed25519|ecdsa) type="$1"; shift ;;
+    esac
+    running || die "VM is not running"
+    local tty=-T
+    [ -t 0 ] && tty=-t
+    # The guest's shell parses the command line once more, so quote it for that
+    local cmd=""
+    [ $# -gt 0 ] && cmd=$(printf '%q ' "$@")
+    # Offer only the sk key and nothing else, so a successful login proves it
+    guest_ssh $tty "ssh $tty -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
+        -o StrictHostKeyChecking=accept-new -i .ssh/id_${type}_sk $(printf '%q' "$target") $cmd"
+}
+
+cmd_stop() {
+    if running; then
+        guest_ssh sudo systemctl poweroff || true
+        local i
+        for ((i=0; i<60; i++)); do
+            running || break
+            sleep 1
+        done
+        if running; then die "Shutdown timed out. Check the guest console"; fi
+        log "VM stopped"
+    else
+        log "VM is not running"
+    fi
+    rm -f "$VM/qemu.pid"
+}
+
+cmd_status() {
+    echo "directory: $DIR"
+    echo "qemu:      $([ -x "$QEMU/bin/qemu-system-$ARCH" ] && echo built || echo "not built")"
+    echo "vm:        $([ -f "$VM/disk.qcow2" ] && echo created || echo "not created")"
+    if running; then
+        echo "state:     running ($(current_mode), pid $(cat "$VM/qemu.pid"), ssh 127.0.0.1:$SSH_PORT)"
+    else
+        echo "state:     stopped"
+    fi
+}
+
+cmd_destroy() {
+    cmd_stop
+    # Keeps the QEMU build; only the VM, its CanoKey and the copied keys go
+    rm -rf "$VM" "$DIR"/id_*_sk.pub
+    log "VM and CanoKey state deleted (QEMU build kept)"
+}
+
+if [ $# -eq 0 ]; then
+    [ -t 0 ] || usage
+    echo "${cyan}QEMU FIDO2 Lab  |  Debian 13 · $DEBIAN_ARCH${reset}"
+    cmd_status
+    echo "${green}[l]${reset} Headless    ${green}[d]${reset} Desktop    ${green}[s]${reset} SSH    ${red}[x]${reset} Stop    [q] Quit"
+    read -r -p "Select an option: " choice
+    case "$choice" in
+        l|d) set -- "-$choice" ;;
+        s) set -- ssh ;;
+        x) set -- stop ;;
+        q) exit 0 ;;
+        *) usage ;;
+    esac
+fi
+command="$1"
+shift
+case "$command" in
+    -h|--help) usage 0 ;;
+    -l|-d|up)
+        [ $# -eq 0 ] || usage
+        if [ "$command" = -d ]; then
+            mode=desktop
+            if [ "$OS" = Linux ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+                die "Desktop mode needs an X11 or Wayland session"
+            fi
+        fi
+        if ! running; then cmd_build; cmd_create; fi
+        cmd_start
+        cmd_keygen
+        log "Ready. Use 'qemufido ssh' to connect or 'qemufido stop' to shut down."
+        ;;
+    build|create|start|keygen|stop|status|destroy|ssh) "cmd_$command" "$@" ;;
+    device-ssh) cmd_device_ssh "$@" ;;
+    *) usage ;;
+esac
