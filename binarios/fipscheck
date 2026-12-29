@@ -13,6 +13,13 @@ set -u
 
 SSH_USER="${SSH_USER:-root}"
 
+# Colors only on a terminal; set NO_COLOR=1 to turn them off.
+BOLD="" RED="" GREEN="" YELLOW="" RESET=""
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    BOLD=$'\033[1m' RED=$'\033[31m' GREEN=$'\033[32m'
+    YELLOW=$'\033[33m' RESET=$'\033[0m'
+fi
+
 if [ $# -lt 1 ]; then
     echo "Usage: $0 IP [IP...]" >&2
     exit 2
@@ -78,9 +85,9 @@ field() {
 
 check_host() {
     local host="$1" rc platform model firmware config runtime provider
-    local label source status
+    local label source status color
 
-    echo "Host:          $host"
+    echo "Host:          ${BOLD}$host${RESET}"
 
     # -e reads the password from SSHPASS, so it never shows up in "ps".
     # AES-GCM goes first because devices in FIPS mode may need it.
@@ -99,8 +106,8 @@ check_host() {
     platform=$(field PLATFORM)
     if [ -z "$platform" ]; then
         case $rc in
-            5) echo "FIPS status:   UNKNOWN (wrong password for user $SSH_USER)" ;;
-            *) echo "FIPS status:   UNKNOWN (SSH failed, exit code $rc)" ;;
+            5) echo "FIPS status:   ${YELLOW}UNKNOWN (wrong password for user $SSH_USER)${RESET}" ;;
+            *) echo "FIPS status:   ${YELLOW}UNKNOWN (SSH failed, exit code $rc)${RESET}" ;;
         esac
         return 1
     fi
@@ -117,7 +124,7 @@ check_host() {
         LEGACY) label="Opengear legacy (ACM / CM71xx / IM72xx)"
                 source="/etc/config/FIPS file" ;;
         *)      echo "Platform:      Not recognized (${model:-no details})"
-                echo "FIPS status:   UNKNOWN (unsupported platform)"
+                echo "FIPS status:   ${YELLOW}UNKNOWN (unsupported platform)${RESET}"
                 return 1 ;;
     esac
 
@@ -133,7 +140,12 @@ check_host() {
         on/off|off/on)  status="INCONSISTENT (setting and check differ, a reboot may be pending)" ;;
         *)              status="UNKNOWN (could not read both values)" ;;
     esac
-    echo "FIPS status:   $status"
+    case "$status" in
+        ENABLED)  color="$GREEN" ;;
+        DISABLED) color="$RED" ;;
+        *)        color="$YELLOW" ;;
+    esac
+    echo "FIPS status:   ${color}${BOLD}${status}${RESET}"
 
     case "$status" in ENABLED|DISABLED) return 0 ;; *) return 1 ;; esac
 }
