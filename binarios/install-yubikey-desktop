@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( EUID == 0 )); then
+    echo "Run this script as your desktop user, without sudo." >&2
+    exit 1
+fi
+
+case "$(dpkg --print-architecture)" in
+    arm64) arch=arm64 ;;
+    amd64) arch=x64 ;;
+    *) echo "Unsupported architecture." >&2; exit 1 ;;
+esac
+
+name="yubico-authenticator-7.5.2-linux-$arch"
+root="$HOME/.local/opt/yubico-authenticator"
+url="https://developers.yubico.com/yubioath-flutter/Releases/$name.tar.gz"
+
+echo "Installing Debian dependencies..."
+sudo apt-get update
+sudo apt-get install -y ca-certificates wget pcscd libccid libpcsclite1 \
+    usbutils fido2-tools libgtk-3-0t64 at-spi2-core libgles2 libegl1 \
+    libegl-mesa0 libgl1-mesa-dri
+
+sudo systemctl enable --now pcscd.socket
+
+mkdir -p "$root" "$HOME/.local/share/applications"
+
+if [[ ! -x "$root/$name/authenticator" ]]; then
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    wget -O "$tmp/app.tar.gz" "$url"
+    tar -xzf "$tmp/app.tar.gz" -C "$root"
+else
+    echo "Reusing $name."
+fi
+
+cd "$root/$name"
+
+if ! /sbin/ldconfig -p | grep -F 'libGLESv2.so.2 ' >/dev/null; then
+    echo "libGLESv2.so.2 is still missing." >&2
+    exit 1
+fi
+
+deps=$(LC_ALL=C ldd ./authenticator)
+
+if grep -F 'not found' <<< "$deps" >&2; then
+    exit 1
+fi
+
+bash ./desktop_integration.sh --install
+
+echo "FIDO2 devices visible to Linux:"
+fido2-token -L || echo "Could not list FIDO2 devices."
+
+if [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    echo "Open Yubico Authenticator from the desktop menu."
+    exit 0
+fi
+
+echo "Starting Yubico Authenticator..."
+./authenticator
+EOF
+
+chmod +x install-yubico.sh
+./install-yubico.sh
