@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# fips-check.sh - Report the FIPS status of Opengear appliances over SSH.
+# Read-only: it does not change anything on the device.
+#
+# Usage:  ./fips-check.sh IP [IP...]
+# Needs:  sshpass, and the password exported as PASSROUTERS
+# Option: SSH_USER=admin ./fips-check.sh IP   (default user: root)
+#
+# Exit code: 0 = status found on every host, 1 = at least one failed or
+#            unclear, 2 = usage or setup error
+
+set -u
+
+SSH_USER="${SSH_USER:-root}"
+
+if [ $# -lt 1 ]; then
+    echo "Usage: $0 IP [IP...]" >&2
+    exit 2
+fi
+if ! command -v sshpass >/dev/null 2>&1; then
+    echo "Error: sshpass is not installed." >&2
+    exit 2
+fi
+if [ -z "${PASSROUTERS:-}" ]; then
+    echo "Error: PASSROUTERS is empty or not exported (use: export PASSROUTERS=...)." >&2
+    exit 2
+fi
+
+# Runs on the device. POSIX sh only, so it also works on BusyBox.
+# Every value is printed as KEY=value and parsed locally.
+IFS= read -r -d '' REMOTE <<'EOF' || true
+PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+if command -v ogcli >/dev/null 2>&1; then
+    echo "PLATFORM=NGCS"
+    echo "MODEL=$(ogcli get system/model_name 2>/dev/null | sed -n 's/^[^=]*=//p' | head -n 1)"
+    echo "FIRMWARE=$(ogcli get system/version 2>/dev/null | sed -n 's/^firmware_version=//p' | head -n 1)"
+    if out=$(ogcli get system/fips 2>/dev/null); then
+        case "$out" in
+            *enabled=true*|*enabled=\"true\"*)   echo "CONFIG=on" ;;
+            *enabled=false*|*enabled=\"false\"*) echo "CONFIG=off" ;;
+            *)                                   echo "CONFIG=unknown" ;;
+        esac
+    else
+        echo "CONFIG=unknown"
+    fi
+    if out=$(openssl list -providers 2>/dev/null); then
+        echo "$out" | awk '
+            NF == 1 && $1 !~ /:$/          { name = $1 }
+            $1 == "version:" && name == "fips" { ver = $2 }
+            $1 == "status:"  && name == "fips" && $2 == "active" { on = 1 }
+            END { print "RUNTIME=" (on ? "on" : "off"); print "PROVIDER=" ver }'
+    else
+        echo "RUNTIME=unknown"
+    fi
+elif grep -qi opengear /etc/version 2>/dev/null; then
+    echo "PLATFORM=LEGACY"
+    echo "MODEL=$(sed -n 's/^[Oo]pen[Gg]ear\/\([^ ]*\).*/\1/p' /etc/version | head -n 1)"
+    echo "FIRMWARE=$(sed -n 's/.*[Vv]ersion \([^ ]*\).*/\1/p' /etc/version | head -n 1)"
+    # The fips key is absent when FIPS is off, so read the whole section:
+    # an empty answer means the read failed, not that FIPS is off.
+    out=$(config -g config.system 2>/dev/null)
+    case "$out" in
+        "")                        echo "CONFIG=unknown" ;;
+        *"config.system.fips on"*) echo "CONFIG=on" ;;
+        *)                         echo "CONFIG=off" ;;
+    esac
+    if [ -e /etc/config/FIPS ]; then echo "RUNTIME=on"; else echo "RUNTIME=off"; fi
+else
+    echo "PLATFORM=UNKNOWN"
+    echo "MODEL=$(uname -srm 2>/dev/null)"
+fi
+EOF
+
+field() {
+    # Print one KEY=value from $OUT, without quotes or control characters.
+    printf '%s\n' "$OUT" | sed -n "s/^$1=//p" | head -n 1 | tr -d '"' | tr -cd '[:print:]'
+}
+
+check_host() {
+    local host="$1" rc platform model firmware config runtime provider
+    local label source status
+
+    echo "Host:          $host"
+
+    # -e reads the password from SSHPASS, so it never shows up in "ps".
+    # AES-GCM goes first because devices in FIPS mode may need it.
+    OUT=$(SSHPASS="$PASSROUTERS" sshpass -e ssh -n -T \
+        -o ConnectTimeout=10 \
+        -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+        -o NumberOfPasswordPrompts=1 \
+        -o PubkeyAuthentication=no \
+        -o PreferredAuthentications=password,keyboard-interactive \
+        -o UserKnownHostsFile=/dev/null \
+        -o StrictHostKeyChecking=no \
+        -o Ciphers=^aes256-gcm@openssh.com \
+        -l "$SSH_USER" -- "$host" "$REMOTE")
+    rc=$?
+
+    platform=$(field PLATFORM)
+    if [ -z "$platform" ]; then
+        case $rc in
+            5) echo "FIPS status:   UNKNOWN (wrong password for user $SSH_USER)" ;;
+            *) echo "FIPS status:   UNKNOWN (SSH failed, exit code $rc)" ;;
+        esac
+        return 1
+    fi
+
+    model=$(field MODEL)
+    firmware=$(field FIRMWARE)
+    config=$(field CONFIG)
+    runtime=$(field RUNTIME)
+    provider=$(field PROVIDER)
+
+    case "$platform" in
+        NGCS)   label="Opengear NGCS (OM / CM8000 / CM8100)"
+                source="OpenSSL FIPS provider" ;;
+        LEGACY) label="Opengear legacy (ACM / CM71xx / IM72xx)"
+                source="/etc/config/FIPS file" ;;
+        *)      echo "Platform:      Not recognized (${model:-no details})"
+                echo "FIPS status:   UNKNOWN (unsupported platform)"
+                return 1 ;;
+    esac
+
+    echo "Platform:      $label"
+    echo "Model:         ${model:-unknown}"
+    echo "Firmware:      ${firmware:-unknown}"
+    echo "FIPS setting:  ${config:-unknown}"
+    echo "FIPS check:    ${runtime:-unknown} ($source${provider:+ $provider})"
+
+    case "$config/$runtime" in
+        on/on)          status="ENABLED" ;;
+        off/off)        status="DISABLED" ;;
+        on/off|off/on)  status="INCONSISTENT (setting and check differ, a reboot may be pending)" ;;
+        *)              status="UNKNOWN (could not read both values)" ;;
+    esac
+    echo "FIPS status:   $status"
+
+    case "$status" in ENABLED|DISABLED) return 0 ;; *) return 1 ;; esac
+}
+
+result=0
+first=1
+for host in "$@"; do
+    [ "$first" -eq 1 ] || echo
+    first=0
+    check_host "$host" || result=1
+done
+exit "$result"
