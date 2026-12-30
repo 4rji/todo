@@ -1,4 +1,22 @@
 {
+    "install-yubikey-desktop": {
+        "name": "install-yubikey-desktop",
+        "short_desc": "Installs Yubico Authenticator 7.5.2 with Debian dependencies and desktop integration for ARM64 or AMD64.",
+        "detailed_desc": [
+            "Requires a non-root desktop user and detects ARM64 or AMD64 with dpkg.",
+            "Uses sudo to update APT, install smart-card, FIDO2 and graphical dependencies, and enable the pcscd socket.",
+            "",
+            "Downloads the matching Yubico Authenticator 7.5.2 Linux archive from Yubico into the user's local opt directory.",
+            "Reuses an existing executable for that release and removes temporary downloads on exit.",
+            "Checks for libGLESv2 and unresolved shared libraries before running the bundled desktop integration installer.",
+            "",
+            "Lists visible FIDO2 devices and launches the application when DISPLAY or WAYLAND_DISPLAY is set.",
+            "Without a graphical session, prints a desktop-menu instruction and exits.",
+            "",
+            "The current script contains a stray EOF command and extra installer commands after the application launch.",
+            "If execution reaches that EOF command after the application exits, the script fails."
+        ]
+    },
     "qemufido": {
         "name": "qemufido",
         "short_desc": "Builds and manages a Debian 13 QEMU lab with emulated CanoKey FIDO2 for SSH and browser testing.",

@@ -293,6 +293,7 @@ gocomm              Muestra comandos para un binario en go, muestra como hacerlo
 nets                Comprueba el acceso a subnets en la variable allowips como wireguard.
 qemuagent           Habilita en proxmox los qemu agentes a todas las VMs
 qemufido            Builds and manages a Debian 13 QEMU lab with emulated CanoKey FIDO2 for SSH and browser testing (-l headless, -d Xfce).
+install-yubikey-desktop Installs Yubico Authenticator 7.5.2 with Debian dependencies and desktop integration for ARM64 or AMD64.
 miniserver          Abre un mini server http para subir o descargar, con authenticacion. Detecta OS/arch y descarga el binario a /opt/4rji/bin si falta (pide sudo solo para instalar)
 webmonitor          Website que monitorea hping3 y inundaciones, apache, test, ddos
 kasm                Abre una pagina en kasm  kasm google.com ejemplo
