@@ -1,15 +1,53 @@
 #!/usr/bin/env bash
-# fips-check.sh - Report the FIPS status of Opengear appliances over SSH.
+# fipscheck - Report the FIPS status of Opengear appliances over SSH.
 # Read-only: it does not change anything on the device.
-#
-# Usage:  ./fips-check.sh IP [IP...]
-# Needs:  sshpass, and the password exported as PASSROUTERS
-# Option: SSH_USER=admin ./fips-check.sh IP   (default user: root)
-#
-# Exit code: 0 = status found on every host, 1 = at least one failed or
-#            unclear, 2 = usage or setup error
 
 set -u
+
+usage() {
+    cat <<EOF
+Usage: $0 IP [IP ...]
+       $0 -h | --help
+
+Check the FIPS configuration and runtime status of one or more Opengear
+appliances over SSH without changing device settings.
+SSH KEX shows the key exchange algorithm negotiated for each connection.
+
+  -h, --help   Show this help and exit.
+
+Host checks require ssh and sshpass.
+
+Environment variables:
+  PASSROUTERS  SSH password for the selected user on all listed hosts.
+               Export this variable before running a check.
+  SSH_USER     SSH username (default: root).
+  NO_COLOR     Set to 1 to disable colored output.
+
+Examples for Bash or Zsh (type the password after the prompt and press Enter):
+  printf 'SSH password: '
+  IFS= read -rs PASSROUTERS
+  echo
+  export PASSROUTERS
+  $0 192.0.2.10
+  SSH_USER=admin $0 192.0.2.10 192.0.2.11
+  unset PASSROUTERS
+
+Exit codes:
+  0  All hosts reported ENABLED or DISABLED, or help was shown.
+  1  A check failed or reported UNKNOWN or INCONSISTENT.
+  2  Usage or setup error.
+EOF
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+    esac
+done
+if [ $# -lt 1 ]; then
+    usage >&2
+    exit 2
+fi
 
 SSH_USER="${SSH_USER:-root}"
 
@@ -20,16 +58,13 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     YELLOW=$'\033[33m' RESET=$'\033[0m'
 fi
 
-if [ $# -lt 1 ]; then
-    echo "Usage: $0 IP [IP...]" >&2
-    exit 2
-fi
 if ! command -v sshpass >/dev/null 2>&1; then
     echo "Error: sshpass is not installed." >&2
     exit 2
 fi
 if [ -z "${PASSROUTERS:-}" ]; then
-    echo "Error: PASSROUTERS is empty or not exported (use: export PASSROUTERS=...)." >&2
+    echo "Error: PASSROUTERS (SSH password for user '$SSH_USER') is empty or not exported." >&2
+    echo "Run '$0 -h' for setup instructions." >&2
     exit 2
 fi
 
@@ -83,15 +118,30 @@ field() {
     printf '%s\n' "$OUT" | sed -n "s/^$1=//p" | head -n 1 | tr -d '"' | tr -cd '[:print:]'
 }
 
+ssh_diagnostics() {
+    # Extract KEX from ssh -v while keeping SSH errors on stderr.
+    local line in_command=0
+    while IFS= read -r line; do
+        case "$line" in
+            "debug1: kex: algorithm: "*) printf 'KEX=%s\n' "${line#*: kex: algorithm: }" ;;
+            # OpenSSH can log the remote command across several lines.
+            "debug1: Sending command: "*) in_command=1 ;;
+            debug[0-9]:*) in_command=0 ;;
+            OpenSSH*|"Authenticated to "*|"Transferred: "*|"Bytes per second: "*) ;;
+            *) if [ "$in_command" -eq 0 ]; then printf '%s\n' "$line" >&2; fi ;;
+        esac
+    done
+}
+
 check_host() {
-    local host="$1" rc platform model firmware config runtime provider
+    local host="$1" rc kex platform model firmware config runtime provider
     local label source status color
 
     echo "Host:          ${BOLD}$host${RESET}"
 
     # -e reads the password from SSHPASS, so it never shows up in "ps".
     # AES-GCM goes first because devices in FIPS mode may need it.
-    OUT=$(SSHPASS="$PASSROUTERS" sshpass -e ssh -n -T \
+    OUT=$(SSHPASS="$PASSROUTERS" sshpass -e ssh -v -n -T \
         -o ConnectTimeout=10 \
         -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
         -o NumberOfPasswordPrompts=1 \
@@ -100,8 +150,11 @@ check_host() {
         -o UserKnownHostsFile=/dev/null \
         -o StrictHostKeyChecking=no \
         -o Ciphers=^aes256-gcm@openssh.com \
-        -l "$SSH_USER" -- "$host" "$REMOTE")
+        -l "$SSH_USER" -- "$host" "$REMOTE" 2> >(ssh_diagnostics))
     rc=$?
+
+    kex=$(field KEX)
+    echo "SSH KEX:       ${kex:-unknown}"
 
     platform=$(field PLATFORM)
     if [ -z "$platform" ]; then
