@@ -1,4 +1,23 @@
 {
+    "fipscheck": {
+        "name": "fipscheck",
+        "short_desc": "Reports Opengear FIPS configuration and runtime indicators over SSH without changing device settings.",
+        "detailed_desc": [
+            "Accepts one or more hosts and checks each Opengear appliance over SSH.",
+            "Requires sshpass and an exported PASSROUTERS password; SSH_USER defaults to root.",
+            "",
+            "On NGCS devices, reads model, firmware and FIPS configuration with ogcli, then checks the OpenSSL FIPS provider status and version.",
+            "On legacy devices, reads model and firmware from /etc/version, queries config.system and checks whether /etc/config/FIPS exists.",
+            "Reports ENABLED, DISABLED, INCONSISTENT or UNKNOWN by comparing the configuration and runtime indicator.",
+            "",
+            "Uses password or keyboard-interactive authentication, disables public-key authentication and SSH host-key verification, and prefers AES-256-GCM.",
+            "Sets a 10-second connection timeout and SSH keepalives; reports authentication failures and unsupported platforms.",
+            "Terminal output is colored unless NO_COLOR is nonempty.",
+            "",
+            "Exit code 0 means every host returned ENABLED or DISABLED; it does not mean FIPS is enabled on every host.",
+            "Exit code 1 means at least one host failed or returned INCONSISTENT or UNKNOWN; exit code 2 indicates a usage or setup error."
+        ]
+    },
     "install-yubikey-desktop": {
         "name": "install-yubikey-desktop",
         "short_desc": "Installs Yubico Authenticator 7.5.2 with Debian dependencies and desktop integration for ARM64 or AMD64.",
