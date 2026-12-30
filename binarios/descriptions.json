@@ -1,4 +1,24 @@
 {
+    "qemufido": {
+        "name": "qemufido",
+        "short_desc": "Builds and manages a Debian 13 QEMU lab with emulated CanoKey FIDO2 for SSH and browser testing.",
+        "detailed_desc": [
+            "Builds QEMU with CanoKey support and creates a Debian 13 cloud-image VM on macOS or Linux, for ARM64 or AMD64 hosts.",
+            "Verifies the downloaded image against SHA512SUMS and provisions the tester account with cloud-init.",
+            "",
+            "Without arguments, opens an interactive menu. Use -l for headless mode or -d for Xfce with Chromium and Firefox ESR.",
+            "Both modes share the VM disk and persistent CanoKey state; stop the VM before switching modes.",
+            "Uses HVF on macOS, KVM when writable on Linux, or software emulation otherwise.",
+            "",
+            "The -l, -d and up commands build and create the lab if needed, start it, and generate ed25519-sk and ecdsa-sk SSH keys without a hardware token.",
+            "Copies public keys to the lab directory. SSH forwarding binds to loopback on port 2222 by default.",
+            "Use ssh to access the guest or device-ssh to connect from the guest to a remote host using a selected FIDO2 SSH key.",
+            "",
+            "Provides build, create, start, keygen, stop, status and destroy commands.",
+            "Destroy removes the VM, CanoKey state and copied public keys while keeping the QEMU build.",
+            "Environment overrides include CANOKEY_VM_DIR, QEMU_VERSION, CANOKEY_QEMU_REF, DEBIAN_URL, SSH_PORT, VM_MEM, VM_CPUS and JOBS."
+        ]
+    },
     "cargarmodelo": {
         "name": "cargarmodelo",
         "short_desc": "Recommends a local Ollama model for Artex and lets you choose which model to run.",
