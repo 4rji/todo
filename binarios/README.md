@@ -22,7 +22,7 @@ processdecloak      Busca procesos ocultos en linux
 processwatch        Continuously watches a named process and logs its command, details, parent chain, connections, and files.
 tlscheck            TLS cert check using SHA256 Useful for detecting TLS interception - MITM.
 snicheck            Compares TLS certificate subjects and issuers from an IP address with and without SNI.
-fipscheck           Reports Opengear FIPS configuration and runtime indicators over SSH without changing device settings.
+fipscheck           Reports FIPS configuration and runtime indicators of network appliances over SSH without changing device settings.
 ptysnoop.bt         Hace snoop in tty, sudo bpftrace -Bnone ptysnoop.bt 99999
 
 
@@ -879,7 +879,7 @@ nvidia-smi          [en GitHub] Displays NVIDIA GPU utilization, memory use and 
 blurzel                           [en GitHub] Dims background windows on macOS and supports pinning selected windows.
 deception-telemetry-lab           [en GitHub] Replays honeypot connection logs on an offline map and telemetry dashboard.
 kasm-analyst                      [en GitHub] Records browser activity in a Kasm sandbox for URL analysis.
-qemu-emulator                     [en GitHub] Emulates Opengear and Digi devices with QEMU and a web console.
+qemu-emulator                     [en GitHub] Emulates Digi and other network devices with QEMU and a web console.
 VVP_Platform_CVE                  [en GitHub] Matches CVE advisories to CycloneDX software inventories for vulnerability prioritization.
 nuke-vault                        [en GitHub] [en binarios-go] NukeVault encrypted vault for digital forensics labs.
 nmap-app                          [en GitHub] Private Nmap application project.

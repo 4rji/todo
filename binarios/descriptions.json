@@ -1,9 +1,9 @@
 {
     "fipscheck": {
         "name": "fipscheck",
-        "short_desc": "Reports Opengear FIPS configuration and runtime indicators over SSH without changing device settings.",
+        "short_desc": "Reports FIPS configuration and runtime indicators of network appliances over SSH without changing device settings.",
         "detailed_desc": [
-            "Accepts one or more hosts and checks each Opengear appliance over SSH.",
+            "Accepts one or more hosts and checks each appliance over SSH.",
             "Requires sshpass and an exported PASSROUTERS password; SSH_USER defaults to root.",
             "",
             "On NGCS devices, reads model, firmware and FIPS configuration with ogcli, then checks the OpenSSL FIPS provider status and version.",
@@ -2253,7 +2253,7 @@
     },
     "qemu-emulator": {
         "name": "qemu-emulator",
-        "short_desc": "[en GitHub] Emulates Opengear and Digi devices with QEMU and a web console.",
+        "short_desc": "[en GitHub] Emulates Digi and other network devices with QEMU and a web console.",
         "detailed_desc": [
             "Private GitHub repository 4rji/qemu-emulator."
         ]

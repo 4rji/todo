@@ -27,17 +27,7 @@ ok()   { printf '%s[+]%s %s\n' "$GRN" "$RST" "$*"; }
 warn() { printf '%s[!]%s %s\n' "$YEL" "$RST" "$*" >&2; }
 die()  { printf '%s[x]%s %s\n' "$RED" "$RST" "$*" >&2; exit 1; }
 
-# Banners in figlet's slant font, painted with a diagonal rainbow (lolcat style).
-# One is picked at random on each run.
-IFS= read -r -d '' BANNER_OPENGEAR <<'EOF' || true
-   ____  ____  _______   _________________    ____
-  / __ \/ __ \/ ____/ | / / ____/ ____/   |  / __ \
- / / / / /_/ / __/ /  |/ / / __/ __/ / /| | / /_/ /
-/ /_/ / ____/ /___/ /|  / /_/ / /___/ ___ |/ _, _/
-\____/_/   /_____/_/ |_/\____/_____/_/  |_/_/ |_|
-
-EOF
-
+# Banner in figlet's slant font, painted with a diagonal rainbow (lolcat style).
 IFS= read -r -d '' BANNER_DIGI <<'EOF' || true
     ____  ______________
    / __ \/  _/ ____/  _/
@@ -48,8 +38,7 @@ IFS= read -r -d '' BANNER_DIGI <<'EOF' || true
 EOF
 
 banner() {
-  local art
-  if [ $((RANDOM % 2)) -eq 0 ]; then art="$BANNER_OPENGEAR"; else art="$BANNER_DIGI"; fi
+  local art="$BANNER_DIGI"
   if [ -z "$RST" ]; then
     printf '%s\n' "$art"
     return
