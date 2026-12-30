@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
-# Usage: qemufido [-l | -d] (no arguments opens the menu)
+# Usage: qemufido [-l | -d | -f [-l | -d] | -s | -r NAME] (no arguments opens the menu)
+# Guest architecture follows the host: AMD64 (AMD/Intel x86-64) or ARM64.
 #   -l   Headless lab for SSH and automation
-#   -d   Xfce desktop with Chromium and Firefox ESR
+#   -d   Xfce desktop with Chromium and Firefox ESR (VM_RESOLUTION=1920x1080)
+#   -f   Factory reset: replace the VM, CanoKey and keys. Keep QEMU and snapshots.
+#        Defaults to the last mode. Type RESET to confirm.
+#   -s   Save a cold snapshot in snapshots/ (includes unencrypted private keys).
+#        A running VM requires confirmation to shut down and restart.
+#   qemufido snapshots               list saved snapshots
+#   qemufido restore NAME            same as -r NAME. Type RESTORE to confirm.
+#        Replace the VM, CanoKey and keys. Restart only if the VM was running.
 # Stop the VM before switching modes. Both share the disk and CanoKey.
 #   qemufido up                      build, create, start and make keys
 #   qemufido build|create|start|keygen|stop|status|destroy
@@ -14,7 +22,7 @@
 set -euo pipefail
 umask 077
 mode=headless
-cyan= green= red= reset=
+cyan='' green='' red='' reset=''
 if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
     cyan=$'\033[1;36m'; green=$'\033[1;32m'; red=$'\033[1;31m'; reset=$'\033[0m'
 fi
@@ -26,6 +34,7 @@ DEBIAN_URL="${DEBIAN_URL:-https://cloud.debian.org/images/cloud/trixie/latest}"
 SSH_PORT="${SSH_PORT:-2222}"
 VM_MEM="${VM_MEM:-4096}"
 VM_CPUS="${VM_CPUS:-2}"
+VM_RESOLUTION="${VM_RESOLUTION:-1920x1080}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 
 PREFIX="$DIR/prefix"
@@ -41,7 +50,7 @@ OS="$(uname -s)"
 DEBIAN_IMAGE="debian-13-generic-$DEBIAN_ARCH.qcow2"
 
 usage() {
-    sed -n '2,9s/^# \{0,1\}//p' "$0"
+    sed -n '2,/^#$/ { /^#$/q; s/^# \{0,1\}//p; }' "$0"
     exit "${1:-2}"
 }
 
@@ -232,15 +241,47 @@ user-session=xfce
 CONF
     apt-get update
     apt-get install -y --no-install-recommends xserver-xorg xserver-xorg-input-libinput \
-        lightdm lightdm-gtk-greeter dbus-x11 xfce4 xfce4-terminal chromium firefox-esr fonts-dejavu-core
+        lightdm lightdm-gtk-greeter dbus-x11 xfce4 xfce4-terminal chromium firefox-esr fonts-dejavu-core x11-xserver-utils
     touch /var/lib/qemufido-desktop
 fi
+# Existing desktops may predate the xrandr dependency.
+if ! command -v xrandr >/dev/null; then
+    apt-get update && apt-get install -y --no-install-recommends x11-xserver-utils ||
+        echo "warning: xrandr unavailable, keeping the default display mode" >&2
+fi
 systemctl start lightdm
+GUEST
+    # Cocoa can override the GPU's preferred mode. Apply it after Xfce starts.
+    guest_ssh bash -s -- "$VM_RESOLUTION" <<'GUEST' || log "Warning: could not set desktop resolution to $VM_RESOLUTION"
+command -v xrandr >/dev/null || exit 0
+export DISPLAY=:0
+for i in {1..30}; do
+    if pgrep -u "$USER" -x xfdesktop >/dev/null; then
+        exec xrandr --size "$1"
+    fi
+    sleep 1
+done
+exit 1
 GUEST
 }
 
 current_mode() {
     cat "$VM/mode" 2>/dev/null || echo headless
+}
+
+select_mode() {
+    case "$1" in
+        -l|headless) mode=headless ;;
+        -d|desktop)
+            mode=desktop
+            [[ "$VM_RESOLUTION" =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] ||
+                die "VM_RESOLUTION must be WIDTHxHEIGHT (e.g. 1920x1080)"
+            if [ "$OS" = Linux ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+                die "Desktop mode needs an X11 or Wayland session"
+            fi
+            ;;
+        *) die "Unknown VM mode: $1" ;;
+    esac
 }
 
 cmd_start() {
@@ -270,12 +311,15 @@ cmd_start() {
         machine=(-machine "q35,accel=$accel")
     fi
 
-    local display=none
+    local display=none gpu=virtio-gpu-pci
     local -a graphics=(-vga none)
     if [ "$mode" = desktop ]; then
         display=gtk
         [ "$OS" != Darwin ] || display=cocoa
-        graphics+=(-device virtio-gpu-pci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0)
+        # SeaBIOS on x86 needs VGA compatibility for the early boot console.
+        [ "$ARCH" != x86_64 ] || gpu=virtio-vga
+        graphics+=(-device "$gpu,xres=${VM_RESOLUTION%x*},yres=${VM_RESOLUTION#*x}"
+            -device "usb-kbd,bus=xhci.0" -device "usb-tablet,bus=xhci.0")
     fi
     log "Starting $mode VM (ssh on 127.0.0.1:$SSH_PORT)"
     # The CanoKey keeps its state, including private keys, in canokey-file.
@@ -294,6 +338,7 @@ cmd_start() {
         "${graphics[@]}" -display "$display" -serial "file:$VM/console.log" \
         -pidfile "$VM/qemu.pid" </dev/null >"$VM/qemu.log" 2>&1 &
     local pid=$! i
+    launched_pid=$pid
     for ((i=0; i<100; i++)); do
         running && break
         kill -0 "$pid" 2>/dev/null || die "QEMU failed, see $VM/qemu.log"
@@ -376,6 +421,7 @@ cmd_stop() {
 
 cmd_status() {
     echo "directory: $DIR"
+    echo "target:    $DEBIAN_ARCH (qemu-system-$ARCH)"
     echo "qemu:      $([ -x "$QEMU/bin/qemu-system-$ARCH" ] && echo built || echo "not built")"
     echo "vm:        $([ -f "$VM/disk.qcow2" ] && echo created || echo "not created")"
     if running; then
@@ -392,14 +438,229 @@ cmd_destroy() {
     log "VM and CanoKey state deleted (QEMU build kept)"
 }
 
+# Serialize changes to the VM, including the interval between shutdown and copy.
+lock_vm() {
+    mkdir -p "$DIR"
+    restart_on_failure=
+    launched_pid=
+    committed=no
+    lock="$DIR/.qemufido.lock"
+    mkdir "$lock" || die "Cannot lock $DIR. Check for another qemufido command and any recovery files in $lock/old."
+    trap cleanup_vm EXIT
+}
+
+move_public_keys() {
+    local key
+    for key in id_ed25519_sk.pub id_ecdsa_sk.pub; do
+        if [ -f "$1/$key" ]; then mv "$1/$key" "$2/" || return 1; fi
+    done
+}
+
+rollback_vm() {
+    local i
+    # Once new/vm has moved, only the replacement can be in the live directory.
+    if [ ! -d "$lock/new/vm" ]; then
+        # SSH may never have come up. Only signal QEMU launched by this command.
+        if [ -n "$launched_pid" ] && jobs -p | grep -qx "$launched_pid"; then
+            kill -TERM "$launched_pid" 2>/dev/null || true
+            for ((i=0; i<100; i++)); do
+                kill -0 "$launched_pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$launched_pid" 2>/dev/null; then return 1; fi
+        fi
+        if running; then return 1; fi
+        mv "$VM" "$lock/new/" || return 1
+        move_public_keys "$DIR" "$lock/new" || return 1
+    fi
+    if [ -d "$lock/old/vm" ]; then mv "$lock/old/vm" "$VM" || return 1; fi
+    move_public_keys "$lock/old" "$DIR"
+}
+
+cleanup_vm() {
+    if [ "$committed" = no ] && [ -d "$lock/old" ]; then
+        rollback_vm || die "Automatic recovery failed. Check QEMU before recovering the previous files from $lock/old"
+        echo "Replacement failed. Previous VM files and keys restored." >&2
+    fi
+    if [ -n "$restart_on_failure" ]; then
+        echo "Restarting the previous VM in $restart_on_failure mode." >&2
+        rm -rf "$lock/snapshot" "$lock/new"
+        # A failed restart must not leave the maintenance lock behind.
+        set +e
+        (set -e; mode="$restart_on_failure" cmd_start)
+        set -e
+    fi
+    rm -rf "$lock"
+}
+
+confirm() {
+    local answer
+    printf 'Type %s to continue: ' "$1" >&2
+    if ! read -r answer || [ "$answer" != "$1" ]; then die "Cancelled"; fi
+}
+
+maintenance_check() {
+    local key
+    [ ! -L "$VM" ] || die "Refusing to replace or copy a symlink: $VM"
+    for key in "$DIR/id_ed25519_sk.pub" "$DIR/id_ecdsa_sk.pub"; do
+        if [ -L "$key" ] || { [ -e "$key" ] && [ ! -f "$key" ]; }; then
+            die "Invalid public key file: $key"
+        fi
+    done
+    if [ -e "$VM" ]; then
+        grep -qx 'instance-id: canokey-vm' "$VM/seed/meta-data" ||
+            die "Unrecognized VM directory: $VM"
+    fi
+    if [ -e "$VM/qemu.pid" ] && ! running; then
+        die "Cannot verify QEMU PID. Check the VM and run 'qemufido stop' before retrying."
+    fi
+}
+
+# Copy only the VM and its exported public keys. Check the copy before publishing it.
+copy_snapshot() {
+    local src="$1" dest="$2" vm="$2/vm" file special
+    local -a required=(disk.qcow2 "$DEBIAN_IMAGE" seed.iso host_to_guest)
+    special="$(find "$src/vm" ! -type d ! -type f -print)"
+    [ -z "$special" ] || die "Refusing symlinks or special files in $src/vm"
+    mkdir "$dest"
+    cp -R "$src/vm" "$vm"
+    rm -f "$vm/qemu.pid"
+    for file in id_ed25519_sk.pub id_ecdsa_sk.pub; do
+        [ ! -L "$src/$file" ] || die "Refusing symlink: $src/$file"
+        if [ -e "$src/$file" ]; then
+            [ -f "$src/$file" ] || die "Invalid public key file: $src/$file"
+            cp "$src/$file" "$dest/"
+        fi
+    done
+    grep -qx 'instance-id: canokey-vm' "$vm/seed/meta-data" || die "Unrecognized VM in $src"
+    if [ "$ARCH" = aarch64 ]; then required+=(efivars.fd); fi
+    # A VM saved before its first boot has no mode or CanoKey state yet.
+    if [ -e "$vm/mode" ]; then
+        case "$(cat "$vm/mode")" in
+            headless|desktop) ;;
+            *) die "Invalid VM mode in $src" ;;
+        esac
+    fi
+    if [ -e "$vm/mode" ] || [ -f "$dest/id_ed25519_sk.pub" ] || [ -f "$dest/id_ecdsa_sk.pub" ]; then
+        required+=(canokey-file)
+    fi
+    for file in "${required[@]}"; do
+        if [ ! -f "$vm/$file" ] || [ ! -s "$vm/$file" ]; then die "Missing or empty $file in $src/vm"; fi
+    done
+    "$QEMU/bin/qemu-img" info -f qcow2 --backing-chain "$vm/disk.qcow2" >/dev/null
+    "$QEMU/bin/qemu-img" check -q -f qcow2 "$vm/disk.qcow2"
+}
+
+cmd_snapshot() {
+    local dest
+    maintenance_check
+    [ -f "$VM/disk.qcow2" ] || die "No VM to snapshot"
+    [ -x "$QEMU/bin/qemu-img" ] || die "Missing qemu-img. Run 'qemufido build' first."
+    [ ! -L "$DIR/snapshots" ] || die "Refusing to store secrets in a symlinked snapshot directory"
+    mkdir -p "$DIR/snapshots"
+    if running; then
+        select_mode "$(current_mode)"
+        log "Save your work. A cold snapshot shuts down the VM and restarts it in $mode mode."
+        confirm STOP
+        cmd_stop
+        restart_on_failure="$mode"
+    fi
+    dest="$DIR/snapshots/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    [ ! -e "$dest" ] || die "Snapshot already exists: $dest"
+    log "Copying VM and CanoKey state"
+    copy_snapshot "$DIR" "$lock/snapshot"
+    mv "$lock/snapshot" "$dest"
+    log "Snapshot saved to $dest (contains unencrypted private keys)"
+    if [ -n "$restart_on_failure" ]; then
+        restart_on_failure=
+        cmd_start
+    fi
+}
+
+# The EXIT trap owns the previous VM until all replacement steps have succeeded.
+replace_vm() {
+    local action="$1" previous
+    if running; then
+        previous="$(current_mode)"
+        cmd_stop
+        restart_on_failure="$previous"
+    fi
+    mkdir "$lock/old"
+    move_public_keys "$DIR" "$lock/old"
+    if [ -d "$VM" ]; then mv "$VM" "$lock/old/"; fi
+    mv "$lock/new/vm" "$VM"
+    move_public_keys "$lock/new" "$DIR"
+    if [ "$action" = reset ]; then
+        cmd_start
+        cmd_keygen
+    elif [ -n "$restart_on_failure" ]; then
+        cmd_start
+    fi
+    committed=yes restart_on_failure=
+}
+
+cmd_snapshots() {
+    local path found=no
+    [ ! -L "$DIR/snapshots" ] || die "Refusing symlinked snapshot directory"
+    for path in "$DIR"/snapshots/*; do
+        if [ -L "$path" ] || [ ! -d "$path/vm" ]; then continue; fi
+        printf '%s\n' "${path##*/}"
+        found=yes
+    done
+    if [ "$found" = no ]; then echo "No snapshots found in $DIR/snapshots"; fi
+}
+
+cmd_restore() {
+    local name="$1" src
+    maintenance_check
+    [ -x "$QEMU/bin/qemu-img" ] || die "Missing qemu-img. Run 'qemufido build' first."
+    name="${name#"$DIR/snapshots/"}"
+    name="${name%/}"
+    [[ "$name" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || die "Invalid snapshot name"
+    src="$DIR/snapshots/$name"
+    if [ -L "$DIR/snapshots" ] || [ -L "$src" ] || [ ! -d "$src/vm" ]; then
+        die "Invalid snapshot: $name. Run 'qemufido snapshots' to list available names."
+    fi
+    log "Restoring $name replaces the current VM, CanoKey and SSH keys. Save your work first."
+    confirm RESTORE
+    copy_snapshot "$src" "$lock/new"
+    if running; then
+        select_mode "$(VM="$lock/new/vm" current_mode)"
+        cmd_build
+    fi
+    replace_vm restore
+    log "Restored snapshot $name"
+}
+
+cmd_factory_reset() {
+    maintenance_check
+    select_mode "${1:-$(current_mode)}"
+    log "Factory reset of $VM ($mode). All guest data, CanoKey credentials and SSH keys will be replaced."
+    log "QEMU and existing snapshots will be kept. Save your work before continuing."
+    confirm RESET
+    # Prepare a clean, verified image before touching the existing VM.
+    cmd_build
+    (VM="$lock/new/vm"; cmd_create)
+    replace_vm reset
+    log "Factory reset complete. Update authorized_keys on any target using the previous keys."
+}
+
 if [ $# -eq 0 ]; then
     [ -t 0 ] || usage
     echo "${cyan}QEMU FIDO2 Lab  |  Debian 13 · $DEBIAN_ARCH${reset}"
     cmd_status
     echo "${green}[l]${reset} Headless    ${green}[d]${reset} Desktop    ${green}[s]${reset} SSH    ${red}[x]${reset} Stop    [q] Quit"
+    echo "${green}[p]${reset} Snapshot    [r] Restore    ${red}[f]${reset} Factory reset"
     read -r -p "Select an option: " choice
     case "$choice" in
-        l|d) set -- "-$choice" ;;
+        l|d|f) set -- "-$choice" ;;
+        p) set -- -s ;;
+        r)
+            cmd_snapshots
+            read -r -p "Snapshot name (empty to cancel): " name
+            [ -n "$name" ] || exit 0
+            set -- -r "$name"
+            ;;
         s) set -- ssh ;;
         x) set -- stop ;;
         q) exit 0 ;;
@@ -409,15 +670,21 @@ fi
 command="$1"
 shift
 case "$command" in
+    -l|-d|up|-s|-r|restore|-f|build|create|start|keygen|stop|destroy) lock_vm ;;
+esac
+case "$command" in
     -h|--help) usage 0 ;;
+    -s) [ $# -eq 0 ] || usage; cmd_snapshot ;;
+    snapshots) [ $# -eq 0 ] || usage; cmd_snapshots ;;
+    -r|restore) [ $# -eq 1 ] || usage; cmd_restore "$1" ;;
+    -f)
+        [ $# -le 1 ] || usage
+        case "${1:-}" in ""|-l|-d) ;; *) usage ;; esac
+        cmd_factory_reset "$@"
+        ;;
     -l|-d|up)
         [ $# -eq 0 ] || usage
-        if [ "$command" = -d ]; then
-            mode=desktop
-            if [ "$OS" = Linux ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-                die "Desktop mode needs an X11 or Wayland session"
-            fi
-        fi
+        if [ "$command" = -d ]; then select_mode -d; fi
         if ! running; then cmd_build; cmd_create; fi
         cmd_start
         cmd_keygen

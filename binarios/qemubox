@@ -1,0 +1,367 @@
+#!/usr/bin/env bash
+# Usage: qemubox [command] (no arguments opens the menu)
+#   qemubox up                       create the VM if needed and open the desktop
+#   qemubox stop|status|destroy
+#   qemubox ssh [command...]         shell in the VM as "tester"
+#
+# Disposable Debian 13 VM with a light desktop (Openbox) and Firefox ESR.
+# It uses the system QEMU, so there is nothing to compile.
+set -euo pipefail
+umask 077
+cyan= green= red= reset=
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+    cyan=$'\033[1;36m'; green=$'\033[1;32m'; red=$'\033[1;31m'; reset=$'\033[0m'
+fi
+
+DIR="${QEMUBOX_DIR:-$HOME/.local/share/qemubox}"
+DEBIAN_URL="${DEBIAN_URL:-https://cloud.debian.org/images/cloud/trixie/latest}"
+SSH_PORT="${SSH_PORT:-2223}"
+VM_MEM="${VM_MEM:-2048}"
+VM_CPUS="${VM_CPUS:-2}"
+VM_RES="${VM_RES:-1600x1000}"
+# Text size in the VM: Retina Macs need twice the usual 96
+[ "$(uname -s)" = Darwin ] && default_dpi=192 || default_dpi=96
+VM_DPI="${VM_DPI:-$default_dpi}"
+
+VM="$DIR/vm"
+# Downloaded Debian image, kept across destroy and fresh start
+CACHE="${QEMUBOX_CACHE:-$HOME/.config/qemubox}"
+
+case "$(uname -m)" in
+    arm64|aarch64) ARCH=aarch64; DEBIAN_ARCH=arm64 ;;
+    x86_64|amd64) ARCH=x86_64; DEBIAN_ARCH=amd64 ;;
+    *) echo "error: unsupported host architecture $(uname -m)" >&2; exit 1 ;;
+esac
+OS="$(uname -s)"
+DEBIAN_IMAGE="debian-13-generic-$DEBIAN_ARCH.qcow2"
+QEMU="qemu-system-$ARCH"
+
+usage() {
+    sed -n '2,5s/^# \{0,1\}//p' "$0"
+    exit "${1:-2}"
+}
+
+die() {
+    echo "${red}Error:${reset} $*" >&2
+    exit 1
+}
+
+log() {
+    echo "${green}==>${reset} $*"
+}
+
+need() {
+    local missing="" cmd
+    for cmd in "$@"; do
+        command -v "$cmd" >/dev/null || missing="$missing $cmd"
+    done
+    [ -z "$missing" ] && return
+    if [ "$OS" = Darwin ]; then
+        die "missing:$missing (brew install qemu)"
+    fi
+    local pkg="qemu-system-x86"
+    [ "$ARCH" = x86_64 ] || pkg="qemu-system-arm qemu-efi-aarch64"
+    die "missing:$missing (apt install $pkg qemu-system-gui qemu-utils openssh-client curl genisoimage)"
+}
+
+# guest_ssh [-t] [command...]
+guest_ssh() {
+    local tty=-T
+    if [ "${1:-}" = -t ]; then
+        tty=-t
+        shift
+    fi
+    ssh -q $tty -i "$VM/host_to_guest" -p "$SSH_PORT" \
+        -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$VM/known_hosts" \
+        -o ConnectTimeout=5 tester@127.0.0.1 "$@"
+}
+
+running() {
+    [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null
+}
+
+# Sets FIRMWARE to the UEFI code file, only needed on aarch64
+find_firmware() {
+    local file
+    for file in /usr/share/AAVMF/AAVMF_CODE.fd \
+        "$(dirname "$(command -v "$QEMU")")/../share/qemu/edk2-aarch64-code.fd"; do
+        if [ -f "$file" ]; then
+            FIRMWARE="$file"
+            return
+        fi
+    done
+    die "UEFI firmware not found (apt install qemu-efi-aarch64 or brew install qemu)"
+}
+
+make_seed_iso() {
+    rm -f "$VM/seed.iso"
+    if [ "$OS" = Darwin ]; then
+        hdiutil makehybrid -quiet -iso -joliet -default-volume-name cidata \
+            -o "$VM/seed.iso" "$VM/seed"
+    elif command -v cloud-localds >/dev/null; then
+        cloud-localds "$VM/seed.iso" "$VM/seed/user-data" "$VM/seed/meta-data"
+    elif command -v genisoimage >/dev/null; then
+        genisoimage -quiet -output "$VM/seed.iso" -volid cidata -joliet -rock "$VM/seed"
+    elif command -v xorriso >/dev/null; then
+        xorriso -as mkisofs -quiet -output "$VM/seed.iso" -volid cidata -joliet -rock "$VM/seed"
+    else
+        die "need cloud-localds, genisoimage or xorriso to make the cloud-init seed"
+    fi
+}
+
+# Moved into place only after the checksum passes, so a cached image is complete
+download_image() {
+    mkdir -p "$CACHE"
+    log "Downloading $DEBIAN_IMAGE to $CACHE"
+    curl -fL# "$DEBIAN_URL/$DEBIAN_IMAGE" -o "$CACHE/$DEBIAN_IMAGE.part"
+    curl -fsSL "$DEBIAN_URL/SHA512SUMS" -o "$CACHE/SHA512SUMS"
+    local sha512="shasum -a 512" expected
+    command -v sha512sum >/dev/null && sha512="sha512sum"
+    expected=$(grep " $DEBIAN_IMAGE\$" "$CACHE/SHA512SUMS" | cut -d' ' -f1)
+    [ -n "$expected" ] && [ "$($sha512 "$CACHE/$DEBIAN_IMAGE.part" | cut -d' ' -f1)" = "$expected" ] ||
+        die "$DEBIAN_IMAGE checksum mismatch"
+    mv "$CACHE/$DEBIAN_IMAGE.part" "$CACHE/$DEBIAN_IMAGE"
+}
+
+cmd_create() {
+    if [ -f "$VM/disk.qcow2" ]; then
+        return
+    fi
+    need qemu-img curl ssh ssh-keygen
+    mkdir -p "$VM/seed"
+
+    [ -f "$CACHE/$DEBIAN_IMAGE" ] || download_image
+
+    if [ "$ARCH" = aarch64 ]; then
+        dd if=/dev/zero of="$VM/efivars.fd" bs=1048576 count=64 2>/dev/null
+    fi
+
+    [ -f "$VM/host_to_guest" ] || ssh-keygen -q -t ed25519 -N '' -C qemubox-access -f "$VM/host_to_guest"
+    cat >"$VM/seed/meta-data" <<EOF
+instance-id: qemubox
+local-hostname: qemubox
+EOF
+    cat >"$VM/seed/user-data" <<EOF
+#cloud-config
+users:
+  - name: tester
+    groups: [sudo]
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys:
+      - $(cat "$VM/host_to_guest.pub")
+runcmd:
+  - [touch, /var/lib/cloud/instance/qemubox-ready]
+EOF
+    make_seed_iso
+    qemu-img create -q -f qcow2 -F qcow2 -b "$CACHE/$DEBIAN_IMAGE" "$VM/disk.qcow2" 20G
+    log "Created VM in $VM"
+}
+
+setup_desktop() {
+    log "Preparing the desktop (the first install takes a few minutes)"
+    guest_ssh sudo bash -se -- "${VM_RES%x*}" "${VM_RES#*x}" "$VM_DPI" <<'GUEST'
+export DEBIAN_FRONTEND=noninteractive
+if [ ! -f /var/lib/qemubox-desktop ]; then
+    apt-get update
+    apt-get install -y --no-install-recommends xserver-xorg xserver-xorg-input-libinput \
+        lightdm lightdm-gtk-greeter dbus-x11 openbox tint2 xterm firefox-esr fonts-dejavu-core
+    mkdir -p /etc/lightdm/lightdm.conf.d
+    cat >/etc/lightdm/lightdm.conf.d/90-qemubox.conf <<'CONF'
+[Seat:*]
+autologin-user=tester
+autologin-user-timeout=0
+user-session=openbox
+CONF
+    # Panel and browser on login; right click on the desktop opens the menu
+    printf '%s\n' 'tint2 &' 'firefox-esr &' >/etc/xdg/openbox/autostart
+    touch /var/lib/qemubox-desktop
+fi
+# QEMU's window overrides the GPU resolution, so set it inside X
+mkdir -p /etc/X11/xorg.conf.d
+conf=/etc/X11/xorg.conf.d/90-qemubox.conf
+command -v cvt >/dev/null || apt-get install -y --no-install-recommends xcvt
+modeline=$(cvt "$1" "$2" | grep Modeline)
+mode=$(echo "$modeline" | cut -d'"' -f2)
+new=$(printf 'Section "Monitor"\n Identifier "Virtual-1"\n %s\n Option "PreferredMode" "%s"\nEndSection\n' "$modeline" "$mode")
+# Font scaling; xrdb (x11-xserver-utils) loads this at login
+command -v xrdb >/dev/null || apt-get install -y --no-install-recommends x11-xserver-utils
+mkdir -p /etc/X11/Xresources
+fonts=/etc/X11/Xresources/qemubox
+dpi=$(printf '%s\n' "Xft.dpi: $3" "Xcursor.size: $(($3 / 4))" 'XTerm*faceName: DejaVu Sans Mono' 'XTerm*faceSize: 11')
+if [ "$new" != "$(cat $conf 2>/dev/null)" ] || [ "$dpi" != "$(cat $fonts 2>/dev/null)" ]; then
+    printf '%s\n' "$new" >$conf
+    printf '%s\n' "$dpi" >$fonts
+    systemctl restart lightdm
+else
+    systemctl start lightdm
+fi
+GUEST
+}
+
+cmd_start() {
+    if running; then
+        log "VM already running"
+        setup_desktop
+        return
+    fi
+    [ -f "$VM/disk.qcow2" ] || die "run '$0 up' first"
+    need "$QEMU" ssh
+
+    local display=gtk
+    [ "$OS" != Darwin ] || display=cocoa
+    "$QEMU" -display help | grep -w "$display" >/dev/null ||
+        die "QEMU has no $display display (Debian: apt install qemu-system-gui)"
+
+    local accel=tcg cpu=max
+    if [ "$OS" = Darwin ]; then
+        accel=hvf; cpu=host
+    elif [ -w /dev/kvm ]; then
+        accel=kvm; cpu=host
+    else
+        echo "warning: /dev/kvm not usable, falling back to slow emulation" >&2
+    fi
+
+    local -a machine
+    if [ "$ARCH" = aarch64 ]; then
+        local FIRMWARE
+        find_firmware
+        machine=(-machine "virt,accel=$accel"
+            -drive "if=pflash,format=raw,readonly=on,file=$FIRMWARE"
+            -drive "if=pflash,format=raw,file=$VM/efivars.fd")
+    else
+        machine=(-machine "q35,accel=$accel")
+    fi
+
+    log "Starting VM (ssh on 127.0.0.1:$SSH_PORT)"
+    # Keep the OS disk ahead of the UEFI shell when the GPU changes PCI enumeration.
+    nohup "$QEMU" "${machine[@]}" -cpu "$cpu" \
+        -smp "$VM_CPUS" -m "$VM_MEM" \
+        -drive "if=none,id=osdisk,format=qcow2,file=$VM/disk.qcow2" \
+        -device virtio-blk-pci,drive=osdisk,bootindex=1 \
+        -drive "if=virtio,format=raw,readonly=on,file=$VM/seed.iso" \
+        -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+        -device virtio-net-pci,netdev=n0 \
+        -device qemu-xhci,id=xhci \
+        -vga none -device virtio-gpu-pci \
+        -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0 \
+        -display "$display" -serial "file:$VM/console.log" \
+        -pidfile "$VM/qemu.pid" </dev/null >"$VM/qemu.log" 2>&1 &
+    local pid=$! i
+    for ((i=0; i<100; i++)); do
+        running && break
+        kill -0 "$pid" 2>/dev/null || die "QEMU failed, see $VM/qemu.log"
+        sleep 0.1
+    done
+    running || die "Missing QEMU PID, see $VM/qemu.log"
+
+    log "Waiting for the VM to boot"
+    local _
+    for _ in $(seq 1 120); do
+        running || die "QEMU exited, see $VM/qemu.log"
+        if guest_ssh test -e /var/lib/cloud/instance/qemubox-ready 2>/dev/null; then
+            setup_desktop
+            return
+        fi
+        sleep 5
+    done
+    die "VM not ready after 10 minutes, see $VM/console.log"
+}
+
+cmd_up() {
+    if [ "$OS" = Linux ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        die "The desktop needs an X11 or Wayland session"
+    fi
+    if ! running; then
+        need "$QEMU"
+        cmd_create
+    fi
+    cmd_start
+    log "Ready. Use 'qemubox ssh' to connect or 'qemubox stop' to shut down."
+}
+
+cmd_ssh() {
+    running || die "VM is not running"
+    if [ $# -eq 0 ]; then
+        guest_ssh -t
+    else
+        guest_ssh "$@"
+    fi
+}
+
+cmd_stop() {
+    if running; then
+        guest_ssh sudo systemctl poweroff || true
+        local i
+        for ((i=0; i<60; i++)); do
+            running || break
+            sleep 1
+        done
+        if running; then die "Shutdown timed out. Check the guest console"; fi
+        log "VM stopped"
+    else
+        log "VM is not running"
+    fi
+    rm -f "$VM/qemu.pid"
+}
+
+cmd_status() {
+    echo "directory: $DIR"
+    echo "vm:        $([ -f "$VM/disk.qcow2" ] && echo created || echo "not created")"
+    if running; then
+        echo "state:     running (pid $(cat "$VM/qemu.pid"), ssh 127.0.0.1:$SSH_PORT)"
+    else
+        echo "state:     stopped"
+    fi
+}
+
+cmd_destroy() {
+    cmd_stop
+    # Older VMs kept the image inside the VM folder
+    if [ -f "$VM/$DEBIAN_IMAGE" ] && [ ! -f "$CACHE/$DEBIAN_IMAGE" ]; then
+        mkdir -p "$CACHE"
+        mv "$VM/$DEBIAN_IMAGE" "$CACHE/"
+    fi
+    rm -rf "$VM"
+    log "VM deleted"
+}
+
+choose_resolution() {
+    echo "${green}[1]${reset} 1728x1050   ${green}[2]${reset} 1920x1200   ${green}[3]${reset} 2560x1600   ${green}[4]${reset} 3456x2100"
+    read -r -p "Resolution: " choice
+    case "$choice" in
+        1) VM_RES=1728x1050 ;;
+        2) VM_RES=1920x1200 ;;
+        3) VM_RES=2560x1600 ;;
+        4) VM_RES=3456x2100 ;;
+        *) usage ;;
+    esac
+}
+
+if [ $# -eq 0 ]; then
+    [ -t 0 ] || usage
+    echo "${cyan}QEMU Box  |  Debian 13 · $DEBIAN_ARCH${reset}"
+    cmd_status
+    echo "${green}[d]${reset} Desktop    ${green}[s]${reset} SSH    ${red}[f]${reset} Fresh start    ${red}[x]${reset} Stop    [q] Quit"
+    read -r -p "Select an option: " choice
+    case "$choice" in
+        d) choose_resolution; set -- up ;;
+        f)
+            read -r -p "Delete the VM and everything in it? [y/N] " choice
+            [ "$choice" = y ] || exit 0
+            choose_resolution
+            cmd_destroy
+            set -- up ;;
+        s) set -- ssh ;;
+        x) set -- stop ;;
+        q) exit 0 ;;
+        *) usage ;;
+    esac
+fi
+command="$1"
+shift
+case "$command" in
+    -h|--help) usage 0 ;;
+    up|stop|status|destroy|ssh) "cmd_$command" "$@" ;;
+    *) usage ;;
+esac
