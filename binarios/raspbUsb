@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# raspbUsb - Acceso SSH a una Raspberry Pi por cable USB (sin red ni monitor).
+#   En la Raspberry:  sudo raspbUsb
+#   En la laptop:     sudo raspbUsb -H   (Linux, sólo si no tomó IP por DHCP)
+set -euo pipefail
+
+ROJO='\033[1;31m'; VERDE='\033[1;32m'; AMARILLO='\033[1;33m'; AZUL='\033[1;34m'; NC='\033[0m'
+
+IFACE="usb0"
+PI_IP="172.16.7.2"
+IP_DADA=0
+MODO="pi"
+MAC_PREFIJO="02:34:72"      # MACs fijas: así -H reconoce a la Raspberry
+MODULOS="modules-load=dwc2,g_ether"
+OVERLAY="dtoverlay=dwc2"
+
+info()  { echo -e "${AZUL}[*]${NC} $*"; }
+ok()    { echo -e "${VERDE}[+]${NC} $*"; }
+aviso() { echo -e "${AMARILLO}[!]${NC} $*"; }
+error() { echo -e "${ROJO}[-]${NC} $*" >&2; exit 1; }
+linea() { echo "______________________________________________________"; }
+
+uso() {
+    cat <<EOF
+Uso: sudo raspbUsb [-i IP]             En la Raspberry: configura SSH por USB
+     sudo raspbUsb -H [-i IP] [iface]  En la laptop Linux: asigna la IP al USB
+     raspbUsb -s                       En la Raspberry: muestra el estado
+     raspbUsb -h                       Esta ayuda
+
+  -i IP   IP de la Raspberry (default: $PI_IP, siempre /24).
+          Si conectás varias a la vez, usá otra subred en cada una:
+          172.16.7.2, 172.16.8.2, ...
+
+Funciona en: Zero, Zero W, Zero 2 W, 3A+, 4, 400, 5, 500.
+Usá un cable de datos en el puerto USB-C (o el micro USB marcado "USB" en las Zero).
+EOF
+}
+
+necesita_root() {
+    if [ "$EUID" -ne 0 ]; then
+        echo -e "${ROJO}Ejecutá este script con sudo:${NC}"
+        echo "  sudo $(readlink -f "$0") $*"
+        exit 1
+    fi
+}
+
+ip_valida() {
+    local o
+    [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+    for o in ${1//./ }; do [ "$((10#$o))" -le 255 ] || return 1; done
+    o=$((10#${1##*.}))
+    # .1 queda reservada para la laptop
+    [ "$o" -ge 2 ] && [ "$o" -le 254 ]
+}
+
+modelo_pi() { tr -d '\0' 2>/dev/null </proc/device-tree/model || true; }
+
+# En Bookworm+ /boot/cmdline.txt es sólo un aviso: primero /boot/firmware
+buscar_boot() {
+    local d
+    for d in /boot/firmware /boot; do
+        if [ -f "$d/cmdline.txt" ] && [ -f "$d/config.txt" ]; then echo "$d"; return 0; fi
+    done
+    return 1
+}
+
+# Guarda el original una sola vez, para poder volver atrás
+respaldar() { [ -e "$1.raspbUsb.bak" ] || cp "$1" "$1.raspbUsb.bak"; }
+
+# cmdline.txt tiene que quedar en UNA sola línea
+editar_cmdline() {
+    local f="$1" nuevo
+    if head -n1 "$f" | grep -qE '(^| )modules-load=[^ ]*g_ether'; then
+        ok "$f ya carga g_ether"
+        return 0
+    fi
+    if head -n1 "$f" | grep -qE '(^| )modules-load=[^ ]*g_'; then
+        error "$f ya carga otro gadget USB. Sacalo a mano y volvé a ejecutar."
+    fi
+    nuevo="$(awk -v m="$MODULOS" '
+        NR == 1 {
+            sub(/\r$/, "")
+            for (i = 1; i <= NF; i++)
+                if ($i == "rootwait") { $i = $i " " m; hecho = 1; break }
+            if (!hecho) $0 = $0 " " m
+        }
+        { print }' "$f")"
+    case "$nuevo" in
+        *root=*"$MODULOS"*) ;;
+        *) error "$f no tiene el formato esperado (falta root=). No lo toqué." ;;
+    esac
+    respaldar "$f"
+    printf '%s\n' "$nuevo" >"$f"
+    ok "$f: agregado $MODULOS"
+}
+
+# Sólo cuenta si está en [all] o antes de cualquier sección ([cm5] trae uno propio)
+tiene_overlay() {
+    awk '
+        BEGIN { s = "all" }
+        { sub(/\r$/, ""); gsub(/[ \t]/, "") }
+        /^\[/ { s = $0; gsub(/[][]/, "", s) }
+        s == "all" && /^dtoverlay=dwc2(,dr_mode=(otg|peripheral))?$/ { ok = 1 }
+        END { exit !ok }' "$1"
+}
+
+editar_config() {
+    local f="$1"
+    if tiene_overlay "$f"; then
+        ok "$f ya tiene $OVERLAY"
+        return 0
+    fi
+    respaldar "$f"
+    printf '\n[all]\n%s\n' "$OVERLAY" >>"$f"
+    ok "$f: agregado $OVERLAY"
+}
+
+configurar_red() {
+    local id estaba=1
+
+    # MACs fijas por placa: sin esto g_ether inventa una nueva en cada arranque
+    id="$({ cat /proc/device-tree/serial-number /etc/machine-id 2>/dev/null || true; } | tr -d '\0' | sha256sum | cut -c1-4)"
+    echo "options g_ether host_addr=${MAC_PREFIJO}:${id:0:2}:${id:2:2}:01 dev_addr=${MAC_PREFIJO}:${id:0:2}:${id:2:2}:02" \
+        >/etc/modprobe.d/raspbUsb.conf
+
+    mkdir -p /etc/systemd/network
+    cat >"/etc/systemd/network/${IFACE}.network" <<EOF
+# Creado por raspbUsb
+[Match]
+Name=${IFACE}
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+Address=${PI_IP}/24
+ConfigureWithoutCarrier=yes
+DHCPServer=yes
+
+# La laptop recibe IP sola, sin perder su internet (ni gateway ni DNS)
+[DHCPServer]
+PoolOffset=100
+PoolSize=50
+EmitRouter=no
+EmitDNS=no
+EOF
+    chmod 644 "/etc/systemd/network/${IFACE}.network" /etc/modprobe.d/raspbUsb.conf
+    ok "Red: ${IFACE} = ${PI_IP}/24 (con DHCP para la laptop)"
+
+    # Que los otros gestores de red no toquen usb0
+    if [ -d /etc/NetworkManager ]; then
+        mkdir -p /etc/NetworkManager/conf.d
+        printf '[keyfile]\nunmanaged-devices+=interface-name:%s\n' "$IFACE" \
+            >/etc/NetworkManager/conf.d/10-raspbUsb.conf
+        ok "NetworkManager va a ignorar ${IFACE}"
+    fi
+    if [ -f /etc/dhcpcd.conf ] && ! grep -qE "^denyinterfaces.*\b${IFACE}\b" /etc/dhcpcd.conf; then
+        printf '\n# raspbUsb\ndenyinterfaces %s\n' "$IFACE" >>/etc/dhcpcd.conf
+        ok "dhcpcd va a ignorar ${IFACE}"
+    fi
+
+    systemctl is-enabled --quiet systemd-networkd 2>/dev/null || estaba=0
+    systemctl enable systemd-networkd
+    if [ "$estaba" -eq 0 ]; then
+        # Se habilita junto con networkd y puede demorar el arranque 2 minutos
+        systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
+    fi
+    systemctl restart systemd-networkd
+}
+
+configurar_ssh() {
+    local u r
+    for u in ssh sshd; do
+        if systemctl is-enabled --quiet "$u" 2>/dev/null || systemctl is-active --quiet "$u" 2>/dev/null; then
+            ok "SSH ya está habilitado"
+            return 0
+        fi
+    done
+    aviso "SSH no está habilitado y sin eso no vas a poder entrar."
+    aviso "También va a quedar accesible por WiFi/Ethernet: no dejes la contraseña por defecto."
+    read -rp "¿Habilitar SSH ahora? [S/n]: " r || r="n"
+    case "$r" in [nN]*) aviso "SSH queda deshabilitado."; return 0 ;; esac
+    for u in ssh sshd; do
+        if systemctl enable --now "$u" 2>/dev/null; then ok "SSH habilitado"; return 0; fi
+    done
+    aviso "No pude habilitarlo. Instalalo con: sudo apt install openssh-server"
+}
+
+modo_pi() {
+    local modelo boot r
+    modelo="$(modelo_pi)"
+    case "$modelo" in
+        *"Raspberry Pi"*) ;;
+        *) error "Esto no es una Raspberry Pi. En la laptop usá: sudo raspbUsb -H" ;;
+    esac
+    necesita_root "${ARGS[@]+"${ARGS[@]}"}"
+
+    linea
+    info "Modelo: $modelo"
+    if [[ "$modelo" =~ Pi\ (2\ |3\ )?Model\ B ]]; then
+        error "Este modelo no puede actuar como dispositivo USB (sus puertos pasan por un hub)."
+    fi
+    if [ -f /etc/modules-load.d/usb-gadget.conf ]; then
+        error "Ya está activo rpi-usb-gadget (el oficial) y chocaría con esto. Desactivalo con: sudo rpi-usb-gadget off"
+    fi
+    command -v systemctl >/dev/null || error "Hace falta systemd."
+    systemctl cat systemd-networkd.service &>/dev/null \
+        || error "Falta systemd-networkd. Instalalo y volvé a ejecutar."
+    boot="$(buscar_boot)" || error "No encuentro cmdline.txt y config.txt en /boot/firmware ni /boot."
+
+    if [ "$IP_DADA" -eq 0 ]; then
+        read -rp "IP de la Raspberry por USB [$PI_IP]: " r || r=""
+        PI_IP="${r:-$PI_IP}"
+        ip_valida "$PI_IP" || error "IP inválida: $PI_IP (el último número va de 2 a 254)"
+    fi
+
+    configurar_red
+    configurar_ssh
+    editar_cmdline "$boot/cmdline.txt"
+    editar_config "$boot/config.txt"
+    sync
+
+    linea
+    ok "Listo. Después de reiniciar, conectá el cable USB a la laptop y entrá con:"
+    echo "    ssh ${SUDO_USER:-usuario}@${PI_IP}"
+    echo
+    echo "La laptop toma IP por DHCP. Si no la toma (Linux): sudo raspbUsb -H -i ${PI_IP}"
+    echo "Originales guardados en: $boot/*.raspbUsb.bak"
+    linea
+    read -rp "¿Reiniciar ahora? [s/N]: " r || r="n"
+    case "$r" in [sSyY]*) reboot ;; esac
+}
+
+# Primero la MAC que pone este script (el nombre puede ser enx...), después usb0
+buscar_iface_host() {
+    local d
+    for d in /sys/class/net/*; do
+        if [ -r "$d/address" ] && [[ "$(cat "$d/address")" == "${MAC_PREFIJO}:"* ]]; then
+            basename "$d"; return 0
+        fi
+    done
+    [ -e "/sys/class/net/$IFACE" ] && echo "$IFACE"
+}
+
+modo_host() {
+    local dev="${1:-}" host_ip="${PI_IP%.*}.1" estado="" perfil
+    if [ "$(uname -s)" = "Darwin" ]; then
+        info "En macOS no hace falta: la IP llega por DHCP. Conectá el cable y probá:"
+        echo "    ping -c1 $PI_IP && ssh usuario@$PI_IP"
+        exit 0
+    fi
+    necesita_root "${ARGS[@]+"${ARGS[@]}"}"
+
+    if [ -z "$dev" ]; then
+        dev="$(buscar_iface_host)" || error "No veo la Raspberry por USB. Probá otro cable (que sea de datos), otro puerto, y mirá: sudo dmesg -w"
+    fi
+    [ -e "/sys/class/net/$dev" ] || error "No existe la interfaz $dev"
+    info "Interfaz: $dev"
+
+    if command -v nmcli >/dev/null; then
+        estado="$(nmcli -g GENERAL.STATE device show "$dev" 2>/dev/null || true)"
+    fi
+    if [ -n "$estado" ] && [[ "$estado" != 10* ]]; then
+        # Perfil propio: NetworkManager no borra la IP y sobrevive reinicios
+        perfil="raspbUsb-$dev"
+        nmcli connection show "$perfil" &>/dev/null \
+            || nmcli connection add type ethernet ifname "$dev" con-name "$perfil" >/dev/null
+        nmcli connection modify "$perfil" ipv4.method manual ipv4.addresses "$host_ip/24" \
+            ipv4.never-default yes ipv6.method link-local connection.autoconnect-priority 10
+        nmcli connection up "$perfil" >/dev/null || error "NetworkManager no pudo activar $perfil"
+        ok "$dev = $host_ip/24 (perfil $perfil, queda guardado)"
+    else
+        ip link set "$dev" up
+        ip addr replace "$host_ip/24" dev "$dev"
+        ok "$dev = $host_ip/24 (hasta que reinicies o desconectes)"
+    fi
+
+    if ping -c1 -W3 "$PI_IP" >/dev/null 2>&1; then
+        ok "La Raspberry responde. Entrá con: ssh usuario@$PI_IP"
+    else
+        error "$PI_IP no responde. Esperá a que termine de arrancar y volvé a probar."
+    fi
+}
+
+modo_estado() {
+    local boot
+    linea
+    info "Modelo: $(modelo_pi)"
+    if boot="$(buscar_boot)"; then
+        if head -n1 "$boot/cmdline.txt" | grep -qE '(^| )modules-load=[^ ]*g_ether'; then ok "cmdline.txt"; else aviso "cmdline.txt sin g_ether"; fi
+        if tiene_overlay "$boot/config.txt"; then ok "config.txt"; else aviso "config.txt sin $OVERLAY"; fi
+    else
+        aviso "No encuentro cmdline.txt y config.txt"
+    fi
+    if [ -d /sys/module/g_ether ]; then ok "g_ether cargado"; else aviso "g_ether no está cargado (¿reiniciaste?)"; fi
+    if systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then ok "SSH activo"; else aviso "SSH inactivo"; fi
+    linea
+    ip addr show "$IFACE" 2>/dev/null || aviso "No existe $IFACE"
+}
+
+ARGS=("$@")
+while getopts ":i:Hsh" opt; do
+    case "$opt" in
+        i) PI_IP="$OPTARG"; IP_DADA=1 ;;
+        H) MODO="host" ;;
+        s) MODO="estado" ;;
+        h) uso; exit 0 ;;
+        *) uso; exit 1 ;;
+    esac
+done
+shift $((OPTIND - 1))
+ip_valida "$PI_IP" || error "IP inválida: $PI_IP (el último número va de 2 a 254)"
+
+case "$MODO" in
+    pi)     modo_pi ;;
+    host)   modo_host "${1:-}" ;;
+    estado) modo_estado ;;
+esac

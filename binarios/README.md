@@ -70,6 +70,7 @@ brave               Installs Brave Browser from its official APT repository on D
 rasp-kios           Launches Chromium in Wayland kiosk mode pointed at 4rji.com.
 rasp-kios2          Launches Chromium in X11 kiosk mode pointed at 10.0.4.107:8888.
 rasp-kiosinst       Installs desktop autostart for rasp-kios on Raspberry Pi.
+raspbUsb            Configura una Raspberry Pi para entrar por SSH con el cable USB, sin red ni monitor (usb0 172.16.7.2). Con -H asigna la IP en la laptop Linux, -s muestra el estado.
 mapat               alias de mapa en telnet - telnet mapscii.me
 modinvest           Crea snapshop de modulos, para comparar e investigar
 interfacess         imprime ejemplos y comandos de configuración de red, dhcp, 

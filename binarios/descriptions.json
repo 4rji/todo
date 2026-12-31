@@ -457,6 +457,18 @@
             "Use --remove to delete the autostart entry."
         ]
     },
+    "raspbUsb": {
+        "name": "raspbUsb",
+        "short_desc": "Sets up SSH access to a Raspberry Pi over a USB cable, without network or monitor.",
+        "detailed_desc": [
+            "Run it with sudo on the Raspberry Pi: it adds modules-load=dwc2,g_ether to cmdline.txt and dtoverlay=dwc2 to config.txt, keeping a .raspbUsb.bak copy of each.",
+            "",
+            "Configures usb0 with systemd-networkd (172.16.7.2/24 by default) and serves DHCP so the laptop gets its IP automatically.",
+            "",
+            "Use -i to choose another IP, -s to show the current status on the Raspberry Pi.",
+            "Use -H on a Linux laptop to assign its IP to the USB interface if DHCP did not."
+        ]
+    },
     "kiosinst": {
         "name": "kiosinst",
         "short_desc": "Installs an X11/Openbox Chromium kiosk that auto-starts on TTY1.",
