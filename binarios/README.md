@@ -204,7 +204,7 @@ fixprotonvpns       Baja los archivos de proton.
 grafanainst         Instala grafana y prometheus 
 instpalabras        El diccionario para crear palabras o al revez nwiz se llama, cewl para website diccionario
 tailsinst           El que mas he usado, con yx y la inicial de yoyou... perro mayuscula
-zerotierinst        Zerotier scrip like tailscale yo uso tailscale 
+zerotierinst        Downloads the ZeroTier installer with curl and runs it through sudo bash.
 nerdfonts           Instala nerdfonts comando fuentes sudo pacman -S nerd-fonts  
 ufwinst             instala ufw y crea regla para puerto ssh                                           
 xxelab              xxe lab docker instala 

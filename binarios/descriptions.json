@@ -1,4 +1,15 @@
 {
+    "zerotierinst": {
+        "name": "zerotierinst",
+        "short_desc": "Downloads the ZeroTier installer with curl and runs it through sudo bash.",
+        "detailed_desc": [
+            "Fetches the installer from https://install.zerotier.com using curl in silent mode.",
+            "Pipes the downloaded content directly to sudo bash for execution with root privileges.",
+            "",
+            "Requires curl, sudo, Bash and network access to the installer endpoint.",
+            "Installation behavior is determined by the remote script fetched at runtime."
+        ]
+    },
     "fipscheck": {
         "name": "fipscheck",
         "short_desc": "Reports Opengear FIPS settings, runtime indicators, and negotiated SSH key exchange without changing device settings.",
