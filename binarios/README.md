@@ -22,7 +22,7 @@ processdecloak      Busca procesos ocultos en linux
 processwatch        Continuously watches a named process and logs its command, details, parent chain, connections, and files.
 tlscheck            TLS cert check using SHA256 Useful for detecting TLS interception - MITM.
 snicheck            Compares TLS certificate subjects and issuers from an IP address with and without SNI.
-fipscheck           Reports FIPS configuration, runtime indicators, and the negotiated SSH key exchange algorithm on Opengear appliances without changing device settings.
+fipscheck           Reports Opengear FIPS settings, runtime indicators, and negotiated SSH key exchange without changing device settings.
 ptysnoop.bt         Hace snoop in tty, sudo bpftrace -Bnone ptysnoop.bt 99999
 
 

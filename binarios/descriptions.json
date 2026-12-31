@@ -1,10 +1,11 @@
 {
     "fipscheck": {
         "name": "fipscheck",
-        "short_desc": "Reports FIPS configuration and runtime indicators of network appliances over SSH without changing device settings.",
+        "short_desc": "Reports Opengear FIPS settings, runtime indicators, and negotiated SSH key exchange without changing device settings.",
         "detailed_desc": [
             "Accepts one or more hosts and checks each appliance over SSH.",
             "Requires sshpass and an exported PASSROUTERS password; SSH_USER defaults to root.",
+            "Reports the negotiated SSH key exchange algorithm for each connection, or unknown if unavailable.",
             "",
             "On NGCS devices, reads model, firmware and FIPS configuration with ogcli, then checks the OpenSSL FIPS provider status and version.",
             "On legacy devices, reads model and firmware from /etc/version, queries config.system and checks whether /etc/config/FIPS exists.",
