@@ -1,0 +1,803 @@
+#!/usr/bin/env bash
+# senseibeaconinst - Instala el transmisor iBeacon del proyecto Sensei en una
+# Raspberry Pi Zero 2 W (BlueZ + D-Bus) en /opt/sensei-beacon.
+# Autocontenido: lleva adentro todos los archivos del proyecto.
+set -euo pipefail
+
+uso() {
+    cat <<'EOF'
+senseibeaconinst - Transmisor iBeacon (proyecto Sensei) para Raspberry Pi Zero 2 W
+
+DÓNDE SE EJECUTA
+  En la Raspberry Pi, no en tu computadora. Es un solo archivo: lleva adentro
+  todo el proyecto, así que sólo hay que copiar este script.
+
+INSTALAR
+  A) Desde tu computadora, copiándolo a la Raspberry:
+       scp senseibeaconinst usuario@IP:
+       ssh -t usuario@IP 'sudo bash senseibeaconinst'
+
+  B) Si ya estás en la Raspberry y tenés el script ahí:
+       sudo bash senseibeaconinst
+
+  Queda en /opt/sensei-beacon, arranca solo con la Pi y no toca Wi-Fi ni SSH.
+  Sólo usa Internet si falta bluez, python3-dbus o python3-gi.
+  Para actualizar, ejecutalo de nuevo: conserva tu config.json.
+
+DESPUÉS DE INSTALAR (en la Raspberry)
+  sensei-beacon status         Ver si está emitiendo
+  sensei-beacon config         Ver la configuración y el paquete
+  sensei-beacon config edit    Cambiar UUID, major, minor, intervalo, etc.
+  sensei-beacon restart        Aplicar los cambios (también start y stop)
+  sensei-beacon logs [-f]      Ver los logs
+  sensei-beacon caps           Ver qué soporta el Bluetooth
+
+SEGUNDO BEACON
+  Cambiale el "minor" (por ejemplo, 2) con config edit y después restart.
+  Si no, los dos emiten el mismo ID.
+
+ESPRESENSE
+  No se empareja. Si el campo Include del nodo tiene algo, agregá el ID ahí,
+  separado por un espacio:
+    iBeacon:73656e73-6569-4000-8000-000000000001-1-1
+  (UUID, major y minor; si los cambiás, cambia el ID)
+
+OPCIONES
+  (sin opciones)   Instala o actualiza, y arranca el beacon (con sudo)
+  -u               Desinstala, incluida la configuración (con sudo)
+  -x DIR           Sólo extrae los archivos en DIR, sin instalar nada
+  -h, --help       Muestra esta ayuda
+EOF
+}
+
+extraer() {
+    local d="$1"
+    mkdir -p "$d"
+
+    # ---------- beacon.py ----------
+    cat > "$d/beacon.py" <<'SENSEI_FIN'
+#!/usr/bin/env python3
+"""Sensei Beacon: transmisor iBeacon sobre BlueZ (D-Bus).
+
+El anuncio se registra por D-Bus (LEAdvertisingManager1). En controladores sin
+extended advertising (BT 4.x, como el de la Pi Zero 2 W) el kernel ignora el
+intervalo pedido para anuncios no conectables (usa 100-150 ms) y BlueZ no deja
+poner Flags. Por eso, con "hci_tuning": true, después de registrar se ajustan
+por HCI el intervalo, el tipo de anuncio y el orden estándar del paquete.
+
+Uso: beacon.py run | check | caps   [--config RUTA]
+"""
+import argparse
+import json
+import os
+import signal
+import socket
+import struct
+import sys
+import uuid
+
+DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
+BLUEZ = "org.bluez"
+IF_ADAPTER = "org.bluez.Adapter1"
+IF_MANAGER = "org.bluez.LEAdvertisingManager1"
+IF_ADV = "org.bluez.LEAdvertisement1"
+IF_PROPS = "org.freedesktop.DBus.Properties"
+ADV_PATH = "/org/sensei/beacon/adv0"
+
+APPLE_ID = 0x004C
+FLAGS_AD = bytes([0x02, 0x01, 0x06])  # LE General Discoverable + BR/EDR no soportado
+
+EXIT_FAILURE = 1  # systemd reinicia
+EXIT_CONFIG = 2   # systemd NO reinicia (RestartPreventExitStatus)
+
+HEALTH_SECONDS = 60
+REAPPLY_EVERY = 5  # cada 5 chequeos (5 min) se reafirman los parámetros HCI
+
+# Opcodes HCI (OGF << 10 | OCF)
+LE_READ_FEATURES = 0x2003
+LE_SET_ADV_PARAMS = 0x2006
+LE_READ_ADV_TX_POWER = 0x2007
+LE_SET_ADV_DATA = 0x2008
+LE_SET_ADV_ENABLE = 0x200A
+
+
+class ConfigError(Exception):
+    pass
+
+
+def log(msg, level=6):
+    # Prefijo <n>: prioridad syslog que interpreta journald
+    prefix = f"<{level}>" if "JOURNAL_STREAM" in os.environ else ""
+    print(f"{prefix}{msg}", flush=True)
+
+
+# ------------------------------------------------------------- configuración
+def load_config(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"no se pudo leer {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError("la raíz de config.json debe ser un objeto")
+
+    defaults = {"tx_power_dbm": None, "advertise_name": True,
+                "hci_tuning": True, "adapter": "hci0"}
+    required = {"name", "uuid", "major", "minor",
+                "advertising_interval_ms", "measured_power_dbm"}
+    missing = required - raw.keys()
+    if missing:
+        raise ConfigError("faltan claves: " + ", ".join(sorted(missing)))
+    unknown = raw.keys() - required - defaults.keys()
+    if unknown:
+        raise ConfigError("claves desconocidas: " + ", ".join(sorted(unknown)))
+    cfg = {**defaults, **raw}
+
+    def integer(key, low, high):
+        val = cfg[key]
+        if isinstance(val, bool) or not isinstance(val, int) or not low <= val <= high:
+            raise ConfigError(f"{key} debe ser un entero entre {low} y {high}")
+
+    integer("major", 0, 65535)
+    integer("minor", 0, 65535)
+    # BT 4.x: mínimo 100 ms para anuncios no conectables. Máximo del estándar: 10240 ms
+    integer("advertising_interval_ms", 100, 10240)
+    integer("measured_power_dbm", -128, 127)
+    if cfg["tx_power_dbm"] is not None:
+        integer("tx_power_dbm", -127, 20)
+    for key in ("advertise_name", "hci_tuning"):
+        if not isinstance(cfg[key], bool):
+            raise ConfigError(f"{key} debe ser true o false")
+    if not isinstance(cfg["name"], str) or not 1 <= len(cfg["name"].encode()) <= 29:
+        raise ConfigError("name debe tener entre 1 y 29 bytes")
+    adapter = cfg["adapter"]
+    if not (isinstance(adapter, str) and adapter.startswith("hci") and adapter[3:].isdigit()):
+        raise ConfigError('adapter debe ser del tipo "hci0"')
+    try:
+        cfg["uuid"] = uuid.UUID(cfg["uuid"])
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ConfigError("uuid inválido") from exc
+    return cfg
+
+
+# ------------------------------------------------------------------- paquete
+def ibeacon_payload(cfg):
+    """Datos de fabricante, sin el company ID: 02 15 UUID major minor power."""
+    return (b"\x02\x15" + cfg["uuid"].bytes
+            + struct.pack(">HHb", cfg["major"], cfg["minor"], cfg["measured_power_dbm"]))
+
+
+def ibeacon_packet(cfg):
+    """AdvData completo (30 bytes): Flags + Manufacturer Specific Data."""
+    body = b"\xff" + struct.pack("<H", APPLE_ID) + ibeacon_payload(cfg)
+    return FLAGS_AD + bytes([len(body)]) + body
+
+
+def describe(cfg):
+    pkt = ibeacon_packet(cfg)
+
+    def hexa(data):
+        return data.hex(" ").upper()
+
+    return "\n".join([
+        f"AdvData ({len(pkt)} bytes): {hexa(pkt)}",
+        f"  {hexa(pkt[0:3]):<12} Flags",
+        f"  {hexa(pkt[3:5]):<12} largo 26, tipo 0xFF (Manufacturer Specific Data)",
+        f"  {hexa(pkt[5:7]):<12} company ID 0x004C (Apple, little-endian)",
+        f"  {hexa(pkt[7:9]):<12} tipo iBeacon, largo 21",
+        f"  {hexa(pkt[9:25])}  UUID",
+        f"  {hexa(pkt[25:27]):<12} major {cfg['major']} (big-endian)",
+        f"  {hexa(pkt[27:29]):<12} minor {cfg['minor']} (big-endian)",
+        f"  {hexa(pkt[29:30]):<12} Measured Power {cfg['measured_power_dbm']} dBm a 1 m",
+    ])
+
+
+# ----------------------------------------------------------------------- HCI
+class Hci:
+    """Comandos HCI mínimos por socket raw. Requiere CAP_NET_RAW."""
+
+    def __init__(self, adapter):
+        self.sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+        try:
+            # struct hci_ufilter: sólo eventos (tipo 4) Command Complete (0x0E)
+            flt = struct.pack("<IIIH2x", 1 << 4, 1 << 0x0E, 0, 0)
+            self.sock.setsockopt(0, socket.HCI_FILTER, flt)
+            self.sock.bind((int(adapter[3:]),))
+            self.sock.settimeout(2)
+        except OSError:
+            self.sock.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.sock.close()
+
+    def cmd(self, opcode, params=b""):
+        self.sock.send(struct.pack("<BHB", 0x01, opcode, len(params)) + params)
+        while True:
+            evt = self.sock.recv(260)
+            if len(evt) >= 7 and struct.unpack_from("<H", evt, 4)[0] == opcode:
+                if evt[6]:
+                    raise OSError(f"HCI 0x{opcode:04X} rechazado, estado 0x{evt[6]:02X}")
+                return evt[7:]
+
+    def tune(self, cfg):
+        units = round(cfg["advertising_interval_ms"] / 0.625)
+        # 0x02 ADV_SCAN_IND (con nombre en el scan response) / 0x03 ADV_NONCONN_IND
+        kind = 0x02 if cfg["advertise_name"] else 0x03
+        # dirección propia pública (0), canales 37/38/39 (0x07), sin filtro
+        params = struct.pack("<HHBBB6sBB", units, units, kind, 0, 0, bytes(6), 0x07, 0)
+        pkt = ibeacon_packet(cfg)
+        self.cmd(LE_SET_ADV_ENABLE, b"\x00")
+        try:
+            self.cmd(LE_SET_ADV_PARAMS, params)
+            self.cmd(LE_SET_ADV_DATA, bytes([len(pkt)]) + pkt.ljust(31, b"\x00"))
+        finally:
+            self.cmd(LE_SET_ADV_ENABLE, b"\x01")
+
+
+def sd_notify(message):
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr[0] == "@":
+        addr = "\0" + addr[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(message.encode(), addr)
+
+
+# ------------------------------------------------------------------ servicio
+def run(cfg):
+    import dbus
+    import dbus.mainloop.glib
+    import dbus.service
+    from gi.repository import GLib
+
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    loop = GLib.MainLoop()
+    adapter_path = f"/org/bluez/{cfg['adapter']}"
+    state = {"code": 0, "registered": False, "pending": 0, "checks": 0, "tuned": None}
+
+    def fail(msg):
+        log(msg, 3)
+        state["code"] = EXIT_FAILURE
+        loop.quit()
+
+    class Advertisement(dbus.service.Object):
+        @dbus.service.method(IF_PROPS, in_signature="s", out_signature="a{sv}")
+        def GetAll(self, _interface):
+            interval = dbus.UInt32(cfg["advertising_interval_ms"])
+            data = dbus.Array(ibeacon_payload(cfg), signature="y", variant_level=1)
+            props = {
+                "Type": dbus.String("broadcast"),
+                "ManufacturerData": dbus.Dictionary({dbus.UInt16(APPLE_ID): data},
+                                                    signature="qv"),
+                "MinInterval": interval,
+                "MaxInterval": interval,
+            }
+            if cfg["advertise_name"]:
+                props["LocalName"] = dbus.String(cfg["name"])
+            if use_tx_power:
+                props["TxPower"] = dbus.Int16(cfg["tx_power_dbm"])
+            return dbus.Dictionary(props, signature="sv")
+
+        @dbus.service.method(IF_ADV)
+        def Release(self):
+            state["registered"] = False
+            fail("BlueZ liberó el anuncio")
+
+    try:
+        obj = bus.get_object(BLUEZ, adapter_path)
+        props = dbus.Interface(obj, IF_PROPS)
+        manager = dbus.Interface(obj, IF_MANAGER)
+        if not props.Get(IF_ADAPTER, "Powered"):
+            log("Adaptador apagado: encendiéndolo")
+            props.Set(IF_ADAPTER, "Powered", dbus.Boolean(True))
+        features = props.GetAll(IF_MANAGER).get("SupportedFeatures", [])
+    except dbus.DBusException as exc:
+        log(f"BlueZ o {cfg['adapter']} no disponible: {exc}", 3)
+        return EXIT_FAILURE
+
+    use_tx_power = cfg["tx_power_dbm"] is not None and "CanSetTxPower" in features
+    if cfg["tx_power_dbm"] is not None and not use_tx_power:
+        log("tx_power_dbm ignorado: el controlador no permite cambiar TX Power", 4)
+
+    def active_instances():
+        return int(props.Get(IF_MANAGER, "ActiveInstances"))
+
+    def tune():
+        """Reaplica intervalo y Flags. Si falla, el anuncio D-Bus sigue activo."""
+        state["pending"] = 0
+        if not cfg["hci_tuning"] or not state["registered"]:
+            return False
+        try:
+            if active_instances() > 1:
+                result = "omitido: hay otros anuncios activos"
+            else:
+                with Hci(cfg["adapter"]) as hci:
+                    hci.tune(cfg)
+                result = "ok"
+        except (OSError, dbus.DBusException) as exc:
+            result = f"falló: {exc}"
+        if result != state["tuned"]:
+            state["tuned"] = result
+            if result == "ok":
+                log(f"Ajuste HCI aplicado: {cfg['advertising_interval_ms']} ms, no conectable")
+            else:
+                log(f"Ajuste HCI {result}. Queda el intervalo del kernel (100-150 ms)", 4)
+        return False
+
+    def schedule_tune():
+        if state["pending"]:
+            GLib.source_remove(state["pending"])
+        state["pending"] = GLib.timeout_add(500, tune)
+
+    def on_registered():
+        state["registered"] = True
+        log(f"Anuncio registrado en BlueZ: {cfg['name']} {cfg['uuid']} "
+            f"major={cfg['major']} minor={cfg['minor']}")
+        tune()
+        sd_notify("READY=1\nSTATUS=Emitiendo "
+                  f"{cfg['name']} (ajuste HCI: {state['tuned'] or 'desactivado'})")
+
+    def on_props(interface, changed, _invalidated):
+        if interface == IF_ADAPTER and not changed.get("Powered", True):
+            fail("El adaptador se apagó")
+        elif "ActiveInstances" in changed or "Discovering" in changed:
+            # Un escaneo u otro anuncio puede hacer que el kernel reprograme el controlador
+            schedule_tune()
+
+    def on_owner(_name, _old, new):
+        if not new:
+            state["registered"] = False
+            fail("bluetoothd se detuvo")
+
+    def health():
+        try:
+            alive = active_instances() > 0
+        except dbus.DBusException as exc:
+            fail(f"BlueZ no responde: {exc}")
+            return False
+        if not alive:
+            fail("BlueZ ya no tiene el anuncio activo")
+            return False
+        state["checks"] += 1
+        if state["checks"] % REAPPLY_EVERY == 0:
+            tune()
+        sd_notify("WATCHDOG=1")
+        return True
+
+    def stop():
+        loop.quit()
+        return False
+
+    adv = Advertisement(bus, ADV_PATH)
+    bus.add_signal_receiver(on_props, "PropertiesChanged", IF_PROPS, BLUEZ, adapter_path)
+    bus.add_signal_receiver(on_owner, "NameOwnerChanged", "org.freedesktop.DBus", arg0=BLUEZ)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, stop)
+    manager.RegisterAdvertisement(
+        ADV_PATH, dbus.Dictionary({}, signature="sv"),
+        reply_handler=on_registered,
+        error_handler=lambda exc: fail(f"BlueZ rechazó el anuncio: {exc}"))
+    GLib.timeout_add_seconds(HEALTH_SECONDS, health)
+    loop.run()
+
+    sd_notify("STOPPING=1")
+    if state["registered"]:
+        try:
+            manager.UnregisterAdvertisement(ADV_PATH)
+            log("Anuncio detenido")
+        except dbus.DBusException as exc:
+            log(f"No se pudo desregistrar: {exc}", 4)
+    adv.remove_from_connection()
+    return state["code"]
+
+
+def caps(cfg):
+    """Muestra lo que el controlador soporta de verdad (requiere root)."""
+    with Hci(cfg["adapter"]) as hci:
+        bits = int.from_bytes(hci.cmd(LE_READ_FEATURES)[:8], "little")
+        power = struct.unpack("b", hci.cmd(LE_READ_ADV_TX_POWER)[:1])[0]
+    extended = bool(bits >> 12 & 1)
+    print(f"LE features:             0x{bits:016X}")
+    print(f"Extended advertising:    {'sí' if extended else 'no (sólo advertising legacy)'}")
+    print(f"TX Power que informa:    {power} dBm (nominal, sin medir)")
+    print(f"TX Power por anuncio:    {'posible' if extended else 'no soportado: tx_power_dbm se ignora'}")
+    print("Intervalo no conectable: 100-10240 ms en BT 4.x")
+    print("AdvData / scan response: 31 / 31 bytes (iBeacon usa 30)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Transmisor iBeacon Sensei")
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "check", "caps"])
+    parser.add_argument("--config", default=DEFAULT_CONFIG)
+    args = parser.parse_args()
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        log(f"Configuración inválida: {exc}", 3)
+        return EXIT_CONFIG
+    if args.command == "check":
+        print(describe(cfg))
+        return 0
+    if args.command == "caps":
+        try:
+            caps(cfg)
+        except OSError as exc:
+            log(f"No se pudo consultar el controlador: {exc}", 3)
+            return EXIT_FAILURE
+        return 0
+    return run(cfg)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+SENSEI_FIN
+
+    # ---------- config.json ----------
+    cat > "$d/config.json" <<'SENSEI_FIN'
+{
+  "name": "Sensei-Beacon-01",
+  "uuid": "73656e73-6569-4000-8000-000000000001",
+  "major": 1,
+  "minor": 1,
+  "advertising_interval_ms": 250,
+  "measured_power_dbm": -59,
+  "tx_power_dbm": null,
+  "advertise_name": true,
+  "hci_tuning": true,
+  "adapter": "hci0"
+}
+SENSEI_FIN
+
+    # ---------- install.sh ----------
+    cat > "$d/install.sh" <<'SENSEI_FIN'
+#!/usr/bin/env bash
+# Instala Sensei Beacon en /opt/sensei-beacon. No toca Wi-Fi ni SSH.
+set -euo pipefail
+
+DEST=/opt/sensei-beacon
+UNIT=/etc/systemd/system/sensei-beacon.service
+CLI=/usr/local/bin/sensei-beacon
+SRC="$(dirname "$(readlink -f "$0")")"
+
+if [[ $EUID -ne 0 ]]; then
+    echo -e "\033[1;31mEjecutá con sudo:\033[0m sudo bash $(readlink -f "$0")"
+    exit 1
+fi
+
+for f in beacon.py config.json install.sh uninstall.sh sensei-beacon.service README.md; do
+    [[ -f "$SRC/$f" ]] || { echo "Falta $SRC/$f" >&2; exit 1; }
+done
+
+# Dependencias: sólo se usa la red si falta algo
+faltan=()
+command -v bluetoothctl >/dev/null || faltan+=(bluez)
+/usr/bin/python3 -c 'import dbus' 2>/dev/null || faltan+=(python3-dbus)
+/usr/bin/python3 -c 'from gi.repository import GLib' 2>/dev/null || faltan+=(python3-gi)
+if ((${#faltan[@]})); then
+    echo "Instalando dependencias: ${faltan[*]}"
+    apt-get update
+    apt-get install -y --no-install-recommends "${faltan[@]}"
+fi
+
+/usr/bin/python3 -I -B "$SRC/beacon.py" check --config "$SRC/config.json" >/dev/null
+
+install -d -m 755 "$DEST"
+if [[ "$SRC" != "$DEST" ]]; then
+    install -m 755 "$SRC/beacon.py" "$SRC/install.sh" "$SRC/uninstall.sh" "$DEST/"
+    install -m 644 "$SRC/sensei-beacon.service" "$SRC/README.md" "$DEST/"
+    if [[ -f "$DEST/config.json" ]] && ! cmp -s "$SRC/config.json" "$DEST/config.json"; then
+        install -m 644 "$SRC/config.json" "$DEST/config.json.new"
+        echo "Se conserva tu config.json; la versión nueva quedó en config.json.new"
+    else
+        install -m 644 "$SRC/config.json" "$DEST/config.json"
+    fi
+fi
+install -m 644 "$DEST/sensei-beacon.service" "$UNIT"
+
+cat > "$CLI" <<'CLI_EOF'
+#!/usr/bin/env bash
+# Administración de Sensei Beacon (generado por install.sh)
+set -euo pipefail
+DIR=/opt/sensei-beacon
+SVC=sensei-beacon.service
+
+root()  { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+check() { /usr/bin/python3 -I -B "$DIR/beacon.py" check; }
+
+case "${1:-}" in
+    start|restart)
+        check >/dev/null
+        root systemctl "$1" "$SVC"
+        echo "Servicio: $(systemctl is-active "$SVC")" ;;
+    stop)
+        root systemctl stop "$SVC"
+        echo "Servicio detenido" ;;
+    status)
+        rc=0
+        systemctl status "$SVC" --no-pager -n 5 || rc=$?
+        hci="$(sed -n 's/.*"adapter": *"\(hci[0-9]*\)".*/\1/p' "$DIR/config.json")"
+        n="$(busctl get-property org.bluez "/org/bluez/${hci:-hci0}" org.bluez.LEAdvertisingManager1 ActiveInstances 2>/dev/null | awk '{print $2}')" || n="?"
+        echo
+        echo "Anuncios activos en BlueZ: $n"
+        exit "$rc" ;;
+    config)
+        if [[ "${2:-}" == edit ]]; then
+            root "${EDITOR:-nano}" "$DIR/config.json"
+            check
+            echo "Config válida. Aplicala con: sensei-beacon restart"
+        else
+            cat "$DIR/config.json"
+            echo
+            check
+        fi ;;
+    logs)
+        if [[ "${2:-}" == -f ]]; then
+            journalctl -u "$SVC" -n 20 -f
+        else
+            journalctl -u "$SVC" -n 50 --no-pager
+        fi ;;
+    caps)
+        root /usr/bin/python3 -I -B "$DIR/beacon.py" caps ;;
+    *)
+        echo "Uso: sensei-beacon {start|stop|restart|status|config [edit]|logs [-f]|caps}"
+        exit 1 ;;
+esac
+CLI_EOF
+chmod 755 "$CLI"
+
+if command -v rfkill >/dev/null; then rfkill unblock bluetooth || true; fi
+systemctl daemon-reload
+systemctl enable sensei-beacon.service
+if ! systemctl restart sensei-beacon.service; then
+    echo -e "\033[1;31mEl servicio no arrancó.\033[0m Revisá: sensei-beacon logs" >&2
+    exit 1
+fi
+echo -e "\033[1;32mSensei Beacon instalado y emitiendo.\033[0m"
+echo "Probá: sensei-beacon status"
+SENSEI_FIN
+
+    # ---------- uninstall.sh ----------
+    cat > "$d/uninstall.sh" <<'SENSEI_FIN'
+#!/usr/bin/env bash
+# Desinstala Sensei Beacon. Con --keep-config conserva config.json.
+set -euo pipefail
+
+if [[ $EUID -ne 0 ]]; then
+    echo -e "\033[1;31mEjecutá con sudo:\033[0m sudo bash $(readlink -f "$0")"
+    exit 1
+fi
+
+systemctl disable --now sensei-beacon.service 2>/dev/null || true
+rm -f /etc/systemd/system/sensei-beacon.service
+rm -f /usr/local/bin/sensei-beacon
+systemctl daemon-reload
+
+# Sólo se borran los archivos propios; si agregaste otros, la carpeta queda
+rm -f /opt/sensei-beacon/beacon.py
+rm -f /opt/sensei-beacon/sensei-beacon.service
+rm -f /opt/sensei-beacon/README.md
+rm -f /opt/sensei-beacon/config.json.new
+rm -f /opt/sensei-beacon/install.sh
+rm -f /opt/sensei-beacon/uninstall.sh
+if [[ "${1:-}" == "--keep-config" ]]; then
+    echo "Se conservó /opt/sensei-beacon/config.json"
+else
+    rm -f /opt/sensei-beacon/config.json
+    rmdir /opt/sensei-beacon 2>/dev/null || true
+fi
+echo "Sensei Beacon desinstalado. BlueZ, Wi-Fi y SSH quedan como estaban."
+SENSEI_FIN
+
+    # ---------- sensei-beacon.service ----------
+    cat > "$d/sensei-beacon.service" <<'SENSEI_FIN'
+[Unit]
+Description=Sensei Beacon (transmisor iBeacon BLE)
+Documentation=file:///opt/sensei-beacon/README.md
+Wants=bluetooth.service
+After=bluetooth.service
+# Sin límite de reintentos: se recupera aunque el adaptador tarde en aparecer
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I -B /opt/sensei-beacon/beacon.py run
+Restart=always
+RestartSec=5
+# Código 2 = config.json inválido: reintentar no lo arregla
+RestartPreventExitStatus=2
+TimeoutStartSec=30
+WatchdogSec=180
+
+# Corre como root pero recortado: sólo las capacidades del socket HCI y disco de
+# sólo lectura. (DynamicUser no sirve sin libnss-systemd: D-Bus lo rechaza.)
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+SENSEI_FIN
+
+    # ---------- README.md ----------
+    cat > "$d/README.md" <<'SENSEI_FIN'
+# Sensei Beacon
+
+Transmisor iBeacon para Raspberry Pi Zero 2 W (Raspberry Pi OS). Simula el beacon
+del collar de una mascota para que lo detecten receptores ESP32 con ESPresense.
+Usa Python 3, BlueZ y D-Bus con el Bluetooth integrado. Funciona sin Internet, sin
+emparejamiento y no toca Wi-Fi ni SSH.
+
+## Uso
+
+```bash
+sudo bash install.sh        # instala en /opt/sensei-beacon y arranca
+sudo bash /opt/sensei-beacon/uninstall.sh   # --keep-config conserva config.json
+
+sensei-beacon start | stop | restart | status
+sensei-beacon config        # muestra la config y el paquete en hexadecimal
+sensei-beacon config edit   # edita y valida; después: sensei-beacon restart
+sensei-beacon logs [-f]
+sensei-beacon caps          # qué soporta el controlador
+```
+
+La red sólo se usa al instalar, y sólo si falta `bluez`, `python3-dbus` o `python3-gi`.
+Al reinstalar se conserva tu `config.json`.
+
+## config.json
+
+| Clave | Inicial | Qué es |
+|---|---|---|
+| `name` | `Sensei-Beacon-01` | Nombre, va en el scan response (hasta 29 bytes) |
+| `uuid`, `major`, `minor` | `73656e73-6569-4000-8000-000000000001`, 1, 1 | Identidad del beacon |
+| `advertising_interval_ms` | 250 | Entre 100 y 10240 |
+| `measured_power_dbm` | -59 | RSSI esperado a 1 m (provisional, hay que calibrarlo) |
+| `tx_power_dbm` | `null` | Potencia de emisión. **Este hardware la ignora** |
+| `advertise_name` | `true` | `false`: no emite el nombre ni responde a escaneos activos |
+| `hci_tuning` | `true` | Ajuste por HCI (ver Limitaciones) |
+| `adapter` | `hci0` | Adaptador Bluetooth |
+
+Con una config inválida el servicio no arranca (código 2) y no reintenta.
+
+## Measured Power no es TX Power
+
+- **Measured Power**: un byte dentro del paquete. Le dice al receptor qué RSSI esperar
+  a 1 m, para estimar la distancia. Cambiarlo no cambia la señal.
+- **TX Power**: la potencia real de la radio. Cambia el alcance y el consumo.
+
+Para calibrar: poné el receptor a 1 m, promediá el RSSI de un minuto y usá ese valor en
+`measured_power_dbm`. Repetilo con el beacon definitivo en el collar: el cuerpo del animal
+atenúa la señal.
+
+## Limitaciones del controlador (medidas en esta placa)
+
+BlueZ 5.82, kernel 6.18, controlador BT 4.2, LE features `0x1F`.
+
+| Tema | Resultado |
+|---|---|
+| Extended advertising | No. Sólo advertising legacy, 31 bytes (iBeacon usa 30) |
+| TX Power | Fijo. BlueZ acepta el pedido, pero el kernel contesta 127 ("no disponible"). El chip informa 12 dBm nominales, sin medir |
+| `MinTxPower`/`MaxTxPower` de `bluetoothctl show` | 7 y 0: incoherentes, no usarlos |
+| Intervalo vía D-Bus | El kernel ignora los 250 ms en anuncios no conectables y usa 100-150 ms |
+| Flags vía D-Bus | BlueZ no las permite en anuncios `broadcast` |
+
+Por las dos últimas, el servicio registra el anuncio por D-Bus y después, con
+`hci_tuning`, fija por HCI el intervalo, las Flags y la dirección pública. La alternativa
+sólo D-Bus (`peripheral`) respeta los 250 ms pero es conectable: cualquiera que se conecte
+deja mudo al beacon.
+
+- Un escaneo u otro anuncio hace que el kernel vuelva a 100-150 ms. El servicio lo detecta
+  y repone el ajuste en menos de un segundo; además lo reafirma cada 5 minutos.
+- Si hay otro anuncio activo en la Pi, el ajuste se omite y se avisa en el log.
+- Si el ajuste falla, el beacon sigue emitiendo con el intervalo del kernel y sin Flags.
+
+## Recuperación y consumo
+
+systemd lo reinicia a los 5 s si el proceso muere, si `bluetoothd` se reinicia o si se apaga
+el adaptador. Un watchdog de 180 s cubre los cuelgues. El proceso trabaja por eventos: un
+chequeo por minuto, ~1,5 ms de CPU cada 45 s y ~20 MB de RAM.
+
+El consumo lo domina la Pi, no el anuncio. Sirve como simulador; para el collar conviene un
+beacon dedicado (por ejemplo nRF52).
+
+## Estructura del paquete
+
+```
+02 01 06                                          Flags
+1A FF                                             largo 26, Manufacturer Specific Data
+4C 00                                             Apple (0x004C, little-endian)
+02 15                                             iBeacon, largo 21
+73 65 6E 73 65 69 40 00 80 00 00 00 00 00 00 01   UUID
+00 01                                             major (big-endian)
+00 01                                             minor (big-endian)
+C5                                                Measured Power, -59 dBm
+```
+
+Para ver lo que se le manda al controlador, dejá esto corriendo y ejecutá
+`sensei-beacon restart` en otra terminal:
+
+```bash
+sudo btmon
+```
+
+El último `LE Set Advertising Parameters` tiene que decir 250 ms. `btmon` muestra el UUID
+al revés y la versión como `256.256`: lee como little-endian campos que son big-endian.
+El paquete está bien.
+
+## Verificar la recepción
+
+`status` y `btmon` prueban que el controlador aceptó el anuncio, no que alguien lo reciba.
+Eso se confirma siempre desde otro dispositivo.
+
+### nRF Connect (Android)
+
+1. SCANNER > SCAN, y filtrá por `Sensei-Beacon-01`.
+2. Al abrirlo tiene que figurar como iBeacon con el UUID, major 1, minor 1 y -59 dBm.
+3. En RAW, compará con el paquete de arriba. No debe ofrecer CONNECT.
+
+En iPhone, iOS oculta los datos iBeacon a las apps de escaneo genérico: puede aparecer sólo
+el nombre. Usá una app de iBeacon y cargale el UUID.
+
+### ESPresense
+
+1. En la web del nodo, revisá que los filtros (include/exclude) no descarten `iBeacon:`.
+2. Mirá los mensajes por MQTT:
+
+   ```bash
+   mosquitto_sub -h <broker> -u <usuario> -P <clave> -v -t 'espresense/devices/#' | grep -i ibeacon
+   ```
+
+3. Buscá un tópico `espresense/devices/<id>/<habitación>` con `rssi` y `distance`. El id
+   esperado es `iBeacon:73656e73-6569-4000-8000-000000000001-1-1`; copiá el que aparezca de
+   verdad, porque el formato puede variar según la versión.
+4. Alejá la Pi: `distance` tiene que subir. Con `sensei-beacon stop` tienen que cesar los
+   mensajes.
+SENSEI_FIN
+
+    chmod 755 "$d/beacon.py" "$d/install.sh" "$d/uninstall.sh"
+}
+
+case "${1:-}" in
+    -h|--help) uso; exit 0 ;;
+    -x)
+        [[ -n "${2:-}" ]] || { uso; exit 1; }
+        extraer "$2"
+        echo "Archivos extraídos en $2"
+        exit 0 ;;
+    ""|-u) ;;
+    *) uso; exit 1 ;;
+esac
+
+if [[ $EUID -ne 0 ]]; then
+    echo -e "\033[1;31mEjecutá con sudo:\033[0m sudo bash $(readlink -f "$0") ${1:-}"
+    exit 1
+fi
+
+if [[ "${1:-}" == -u ]]; then
+    [[ -f /opt/sensei-beacon/uninstall.sh ]] || { echo "Sensei Beacon no está instalado."; exit 1; }
+    exec bash /opt/sensei-beacon/uninstall.sh
+fi
+
+if ! command -v systemctl >/dev/null || ! grep -qi 'raspberry pi' /proc/device-tree/model 2>/dev/null; then
+    read -rp "Esto no parece una Raspberry Pi con systemd. ¿Seguir igual? [s/N]: " r
+    [[ "$r" == [sS] ]] || exit 1
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "${tmp:?}"' EXIT
+extraer "$tmp"
+bash "$tmp/install.sh"

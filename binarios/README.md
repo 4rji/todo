@@ -246,6 +246,7 @@ dnsdump             Comandos de tcpdump y unbound para capturar trafico dns
 ###------hardware stuff
 bateria             Shows battery status, power draw, AC adapter state, and optional health details.
 brillo              Sets the Linux backlight brightness value through /sys/class/backlight.
+senseibeaconinst    Instala en Raspberry Pi Zero 2 W un transmisor iBeacon BLE (proyecto Sensei, ESPresense) con systemd y el comando sensei-beacon. -u desinstala, -x DIR extrae los archivos.
 tempe               or tempe -f temperatura de arch linux y -f crea un archivo con los datos  
 
 #Nixos
