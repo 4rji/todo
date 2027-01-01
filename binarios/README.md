@@ -502,7 +502,7 @@ encrypt             Go, para encriptar archivos con pass o key, misma funcion qu
 
 
 ###------distrobox - docker
-dev                 Runs amd64 Debian or Ubuntu development containers with persistent tools and optional temporary mounts.
+dev                 Runs amd64 Debian or Ubuntu development containers with persistent tools, temporary mounts, or ephemeral copies (-e).
 dockercp            Alias que muestra el formato para copiar archivos en docker
 dockernet           Crea una red para rotar ips en docker y muestra comando para ejecutar
 dcc                 Crea un archivo, muestra y ejecuta random ips docker, dockernet

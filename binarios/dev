@@ -7,10 +7,9 @@
 #     Every mode opens a zsh login shell as that user.
 #   - One persistent container per distro (dev-debian, dev-ubuntu). No mount.
 #     Install your tools there once; they are kept between runs.
-#   - With -m, Docker cannot add a mount to an existing container, so the
-#     script snapshots the persistent container, runs a throwaway copy of it
-#     with the path mounted, and deletes the copy on exit.
-#     Changes made inside that copy are NOT saved (files in the mounted path are).
+#   - With -m or -e, the script snapshots the persistent container and runs
+#     a throwaway copy. -m mounts a path; -e runs without a mount.
+#     Changes made inside the copy are NOT saved (files mounted with -m are).
 set -euo pipefail
 
 # ---------- colors (disabled when not a terminal) ----------
@@ -63,7 +62,7 @@ usage() {
   banner
   cat <<EOF
 
-${BLU}Usage:${RST} $(basename "$0") [debian|ubuntu] [-m /path] [--rm] [-h]
+${BLU}Usage:${RST} $(basename "$0") [debian|ubuntu] [-m /path | -e | --rm] [-h]
 
 ${BLU}Options:${RST}
   ${GRN}debian${RST}           Use Debian 12 (default)
@@ -71,6 +70,7 @@ ${BLU}Options:${RST}
   ${GRN}-m, --mount PATH${RST}  Mount PATH at /work in a ${RED}throwaway copy${RST} of the
                    persistent container (installed tools are available,
                    new changes are NOT saved)
+  ${GRN}-e, --ephemeral${RST}   Throwaway copy of the persistent container, without a mount
   ${GRN}--rm${RST}             Ephemeral from a clean image: nothing is kept
   ${GRN}-l, --list${RST}       List persistent containers created by this script
   ${GRN}-h, --help${RST}       Show this help
@@ -80,6 +80,7 @@ ${BLU}Behavior:${RST}
   ubuntu                    Ubuntu, persistent, nothing mounted
   -m /path                  Copy of the persistent container + /path mounted,
                             ${RED}changes are not saved${RST}
+  -e                        Copy of the persistent container, no mount or saved changes
   --rm                      Clean image, deleted on exit
 
 ${BLU}User:${RST}
@@ -103,6 +104,7 @@ DEV_PASS="ass"
 DISTRO="debian"
 MOUNT=""
 PERSIST=1
+EPHEMERAL=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -110,6 +112,7 @@ while [ $# -gt 0 ]; do
     -m|--mount)
       [ $# -ge 2 ] || die "$1 needs a path"
       MOUNT="$2"; shift ;;
+    -e|--ephemeral) EPHEMERAL=1 ;;
     --rm) PERSIST=0 ;;
     -l|--list)
       docker ps -a --filter "name=^dev-" \
@@ -120,6 +123,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+[ "$EPHEMERAL" -eq 0 ] || {
+  [ -z "$MOUNT" ] && [ "$PERSIST" -eq 1 ] || die "-e cannot be combined with -m or --rm"
+}
 
 command -v docker >/dev/null 2>&1 || die "docker not found in PATH"
 
@@ -177,27 +184,30 @@ if [ "$PERSIST" -eq 1 ] && docker container inspect "$NAME" >/dev/null 2>&1 &&
   warn "To switch, recreate it (its installed tools are lost): docker rm ${NAME}"
 fi
 
-# ---------- mounted run: throwaway copy of the persistent container ----------
-if [ -n "$MOUNT" ]; then
-  SNAP="dev:${DISTRO}-snap"
+# ---------- throwaway copy of the persistent container, optionally mounted ----------
+if [ -n "$MOUNT" ] || [ "$EPHEMERAL" -eq 1 ]; then
   if [ "$PERSIST" -eq 1 ] && docker container inspect "$NAME" >/dev/null 2>&1; then
     info "Snapshotting ${NAME} (your installed tools are kept)"
+    SNAP="dev:${DISTRO}-snap-$$"
     docker commit "$NAME" "$SNAP" >/dev/null
+    trap 'docker rmi "$SNAP" >/dev/null 2>&1 || true' EXIT
     SRC="$SNAP"
   else
     SRC="$IMAGE"
     if [ "$PERSIST" -eq 1 ]; then
       warn "No persistent container '${NAME}' yet; using a clean ${IMAGE}."
-      warn "Run '$(basename "$0") ${DISTRO}' without -m first to install your tools."
+      warn "Run '$(basename "$0") ${DISTRO}' without -m or -e first to install your tools."
     fi
   fi
   printf '%s[!] WARNING: changes made inside this container will NOT be saved.%s\n' "$RED" "$RST"
-  printf '%s[!] Install tools first without -m, then run with -m.%s\n' "$RED" "$RST"
-  printf '%s[!] Only files inside %s are kept.%s\n' "$RED" "$MOUNT" "$RST"
+  if [ -n "$MOUNT" ]; then
+    printf '%s[!] Only files inside %s are kept.%s\n' "$RED" "$MOUNT" "$RST"
+  else
+    info "Mode:    ${YEL}ephemeral${RST} (no mount; deleted on exit)"
+  fi
 
   rc=0
   docker run --rm "${RUN_ARGS[@]}" "$SRC" || rc=$?
-  docker rmi "$SNAP" >/dev/null 2>&1 || true
   exit "$rc"
 fi
 
